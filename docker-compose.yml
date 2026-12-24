@@ -1,0 +1,48 @@
+x-engine: &engine
+  build: ./engine
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+psycopg://autotrader:${POSTGRES_PASSWORD}@postgres:5432/autotrader
+    DATA_DIR: /data
+  volumes:
+    - bars:/data
+  depends_on:
+    postgres:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: autotrader
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: autotrader
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U autotrader"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Places orders. The only service that talks to the broker.
+  runner:
+    <<: *engine
+    command: ["python", "-m", "autotrader.runner"]
+
+  # Reads the database only; never holds broker keys in use.
+  api:
+    <<: *engine
+    command: ["uvicorn", "autotrader.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+  web:
+    build: ./web
+    depends_on: [api]
+    ports:
+      - "127.0.0.1:8080:80"   # local only; put a reverse proxy with TLS in front before exposing
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  bars:
