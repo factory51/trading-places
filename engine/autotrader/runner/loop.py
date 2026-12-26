@@ -373,10 +373,13 @@ class Runner:
         equity = sl.equity(prices)
         positions = sl.priced(prices)
 
+        reasons: dict[str, str] = {}
         if inst.wind_down:
             weights = {s: 0.0 for s in set(inst.symbols) | set(positions)}
+            reasons = {s: "The strategy is winding down, so everything it holds is sold." for s in weights}
         else:
             weights = strategy.target_weights(Context(history, positions))
+            reasons = strategy.explain(Context(history, positions))
             for symbol in positions:
                 weights.setdefault(symbol, 0.0)
         limits = self._limits(inst, sl)
@@ -396,6 +399,7 @@ class Runner:
             "slice_equity": round(equity, 2), "slice_cash": round(sl.cash, 2),
             "prices": {s: round(p, 4) for s, p in prices.items()},
             "target_weights": {s: round(w, 4) for s, w in weights.items()},
+            "reasons": reasons,
             "orders": [{"symbol": i.symbol, "side": i.side, "qty": i.qty} for i in approved],
             "rejected": [{"symbol": r.intent.symbol, "side": r.intent.side, "qty": r.intent.qty, "reason": r.reason} for r in rejected],
         })

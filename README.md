@@ -69,6 +69,10 @@ Order ids are derived from date, strategy instance, symbol and side, so a restar
 
 **Reconciliation.** If the strategies' books ever add up to more of a symbol than the exchange account holds (someone sold in the Alpaca app, say), that connection is paused and the mismatch is logged. Holding extra at the exchange is fine: it is simply not ours.
 
+## Understanding a strategy
+
+On the **Strategies** page each strategy has a "How it works, and why it holds what it holds" section. It gives the rule in plain words, what each setting does and why it starts at the value it does, and the latest decision symbol by symbol (for example "Last close 510.94 is 8.7% above its 50-day average of 469.89, so it is held"). The same reasons are stored with every decision in the activity log. The settings, the share of the budget, the symbols and the risk limits are all changed with **Edit**.
+
 ## Exchanges
 
 | Exchange | Trades | When |

@@ -37,6 +37,9 @@ def test_dashboard_data_matches_the_books(env):
         assert inst["profit"] == pytest.approx(inst["equity"] - inst["allocated"])
         assert all(p["price"] for p in inst["positions"])
         assert inst["last_run"]["status"] == "done"
+        decision = inst["last_decision"]
+        assert decision["bar_date"] == "2024-06-12" and set(decision["reasons"]) == set(decision["target_weights"]) == set(inst["symbols"])
+        assert all("Always held" in r for r in decision["reasons"].values()) and len(decision["orders"]) == len(inst["symbols"])
     held = fx.brokers["k1"].get_positions()["AAA"].qty
     assert held == pytest.approx(first["positions"][0]["qty"] + second["positions"][0]["qty"])
 

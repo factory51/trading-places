@@ -22,6 +22,11 @@ class Strategy(ABC):
     #: number of completed bars needed before the strategy has an opinion
     lookback: int = 1
 
+    def explain(self, ctx: Context) -> dict[str, str]:
+        """One plain sentence per symbol saying why it is, or is not, wanted
+        right now. Shown to the user and written to the log with each decision."""
+        return {}
+
     @abstractmethod
     def target_weights(self, ctx: Context) -> dict[str, float]:
         """Target fraction of equity per symbol (long only, 0..1).

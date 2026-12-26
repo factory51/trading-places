@@ -47,6 +47,11 @@ export type Holding = { symbol: string; qty: number; avg_price: number; price: n
 export type InstanceSummary = Instance & {
   allocated: number; equity: number; cash: number; profit: number;
   last_run: { date: string; status: string; detail: string } | null; positions: Holding[];
+  last_decision: Decision | null;
+};
+export type Decision = {
+  ts: string; bar_date: string; last_bar: string; target_weights: Record<string, number>; reasons: Record<string, string>;
+  orders: { symbol: string; side: string; qty: number }[]; rejected: { symbol: string; side: string; qty: number; reason: string }[];
 };
 export type Summary = {
   connection: Connection; account: { equity: number; cash: number; ts: string } | null;
@@ -54,9 +59,9 @@ export type Summary = {
 };
 export type EquityData = { account: [number, number][]; benchmark: [number, number][]; instances: { id: number; name: string; points: [number, number, number | null][] }[] };
 export type OrderRow = { id: number; created_at: string; strategy: string; symbol: string; side: string; qty: number; status: string; filled_qty: number; filled_avg_price: number | null };
-export type ParamRule = { label: string; type: "int" | "float"; default: number; min: number; max: number };
+export type ParamRule = { label: string; type: "int" | "float"; default: number; min: number; max: number; help: string };
 export type Catalogue = {
-  strategies: { id: string; label: string; description: string; params: Record<string, ParamRule> }[];
+  strategies: { id: string; label: string; description: string; how: string[]; notes: string[]; params: Record<string, ParamRule> }[];
   limit_ceilings: Record<string, number>;
 };
 export const message = (e: unknown) => (e instanceof ApiError ? e.message : String(e));

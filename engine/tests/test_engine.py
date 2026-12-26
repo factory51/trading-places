@@ -202,3 +202,34 @@ def test_live_mode_is_refused():
     for kw in ({"mode": "live"}, {"mode": "live", "allow_live_trading": LIVE_ACK}, {"mode": "yolo"}):
         with pytest.raises(RuntimeError):
             Settings(_env_file=None, **kw).check_mode()
+
+
+def test_strategies_explain_each_decision_in_words():
+    import pandas as pd
+
+    from autotrader.core.models import Position
+    from autotrader.strategies.base import Context
+    from autotrader.strategies.library import BuyAndHold, MATrend, MeanReversion
+
+    def frame(closes):
+        idx = pd.bdate_range("2024-01-01", periods=len(closes))
+        return pd.DataFrame({"open": closes, "high": closes, "low": closes, "close": closes, "volume": 1.0}, index=idx)
+
+    rising, falling = frame([100.0] * 9 + [110.0]), frame([100.0] * 9 + [90.0])
+    ctx = Context({"UP": rising, "DOWN": falling}, {})
+    trend = MATrend(window=10)
+    why = trend.explain(ctx)
+    assert why["UP"] == "Last close 110.00 is 8.9% above its 10-day average of 101.00, so it is held."
+    assert why["DOWN"] == "Last close 90.00 is 9.1% below its 10-day average of 99.00, so it is not held."
+    # The words always agree with what the strategy actually does.
+    assert {s: w > 0 for s, w in trend.target_weights(ctx).items()} == {s: text.endswith("so it is held.") for s, text in why.items()}
+
+    dip = MeanReversion(window=10, entry_z=1.5)
+    why = dip.explain(ctx)
+    assert "past the entry distance of 1.5, so it is bought." in why["DOWN"] and "so it is not held." in why["UP"]
+    assert dip.target_weights(ctx)["DOWN"] > 0 and dip.target_weights(ctx)["UP"] == 0
+    held = Context(ctx.history, {"DOWN": Position("DOWN", 1.0, 95.0)})
+    assert "Already held: kept until the price is back at the average." in dip.explain(held)["DOWN"]
+    flat = Context({"FLAT": frame([100.0] * 10)}, {})
+    assert "Not enough price movement" in dip.explain(flat)["FLAT"]
+    assert set(BuyAndHold().explain(ctx)) == {"UP", "DOWN"}

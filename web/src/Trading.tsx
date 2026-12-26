@@ -1,6 +1,6 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from "react";
 import {
-  Catalogue, Connection, EquityData, Exchange, Instance, InstanceSummary, OrderRow, Summary, Unauthorized,
+  Catalogue, Connection, Decision, EquityData, Exchange, Instance, InstanceSummary, OrderRow, Summary, Unauthorized,
   api, message, num, pct, signed, when,
 } from "./api";
 import LineChart from "./Chart";
@@ -323,7 +323,7 @@ function StrategyForm({ connection, existing, catalogue, exchange, free, fail, o
           <select id={`${id}-strategy`} value={strategy} onChange={(e) => { setStrategy(e.target.value); setParams({}); }}>
             {catalogue.strategies.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
           </select>
-          <span className="muted hint">{spec.description}</span>
+          {spec.how.map((text, n) => <span key={n} className="muted hint">{text}</span>)}
         </div>
       )}
       <div className="grid2">
@@ -332,7 +332,7 @@ function StrategyForm({ connection, existing, catalogue, exchange, free, fail, o
           hint={Number.isFinite(shareN) ? `${num(connection.budget * shareN)} ${connection.currency} of ${num(connection.budget)}. Up to ${asPct(free)}% is available.` : undefined} />
         {Object.entries(spec.params).map(([k, r]) => (
           <TextField key={k} id={`${id}-p-${k}`} label={r.label} value={params[k] ?? String(r.default)} onChange={(v) => setParams({ ...params, [k]: v })}
-            hint={`${r.min} to ${r.max}`} />
+            hint={`${r.help} Allowed: ${r.min} to ${r.max}.`} />
         ))}
       </div>
       <TextField id={`${id}-symbols`} label="Symbols it may trade" value={symbols} onChange={setSymbols} hint={`Separated by commas. ${exchange?.symbol_hint || "For example SPY, QQQ"}.`} />
@@ -355,12 +355,63 @@ function StrategyForm({ connection, existing, catalogue, exchange, free, fail, o
   );
 }
 
+/** Why a strategy does what it does: the rule, each setting, and its latest decision symbol by symbol. */
+function Explanation({ i, connection, spec, decision }: { i: Instance; connection: Connection; spec?: Catalogue["strategies"][number]; decision?: Decision | null }) {
+  if (!spec) return null;
+  const symbols = decision ? Object.keys(decision.target_weights).sort() : [];
+  return (
+    <details className="explain">
+      <summary>How it works, and why it holds what it holds</summary>
+      <h3>The rule</h3>
+      {spec.how.map((text, n) => <p key={n}>{text}</p>)}
+      <h3>Its settings</h3>
+      <dl>
+        {Object.entries(spec.params).map(([k, r]) => (
+          <div key={k}><dt>{r.label}: {i.params[k] ?? r.default}</dt><dd>{r.help}</dd></div>
+        ))}
+        <div><dt>Share of the budget: {pct(i.allocation_pct)}</dt>
+          <dd>How much of this connection's budget ({num(connection.budget)} {connection.currency}) the strategy may use: {num(connection.budget * i.allocation_pct)} {connection.currency}. It never touches the rest. Lower it to keep money out of trading or to make room for another strategy; the strategy sells down to fit at its next rebalance.</dd></div>
+        <div><dt>Symbols: {i.symbols.join(", ")}</dt>
+          <dd>The only things it may buy. The list is yours to choose: any symbol this exchange trades can go on it. Each symbol gets an equal part ({pct(1 / Math.max(1, i.symbols.length))} with {i.symbols.length}), so a longer list spreads the money thinner.</dd></div>
+        <div><dt>Risk limits</dt>
+          <dd>At most {pct(i.max_position_pct)} in one symbol and {pct(i.max_gross_exposure_pct)} invested in total. It pauses itself after losing {pct(i.max_daily_loss_pct)} in a day or falling {pct(i.max_drawdown_pct)} from its peak, and places at most {i.max_orders_per_day} orders a day.</dd></div>
+      </dl>
+      <p className="muted">All of these can be changed with Edit. {spec.notes.join(" ")}</p>
+      <h3>Its latest decision</h3>
+      {!decision
+        ? <p className="muted">It has not decided anything yet. Each symbol's reason appears here after its first rebalance under this version.</p>
+        : (
+          <>
+            <p className="muted">Decided {when(decision.ts)} using prices up to the close of {decision.last_bar}. It placed {decision.orders.length} order{decision.orders.length === 1 ? "" : "s"}{decision.rejected.length ? ` and ${decision.rejected.length} were refused` : ""}.</p>
+            <div className="scroll"><table>
+              <thead><tr><th>Symbol</th><th className="num">Wanted share</th><th>Why</th></tr></thead>
+              <tbody>
+                {symbols.map((s) => (
+                  <tr key={s}><td>{s}</td><td className="num">{pct(decision.target_weights[s])}</td>
+                    <td className="wrap">{decision.reasons[s] ?? <span className="muted">not recorded for this decision</span>}</td></tr>
+                ))}
+                {decision.rejected.map((r, n) => (
+                  <tr key={`r${n}`}><td>{r.symbol}</td><td className="num">–</td><td className="wrap">Order to {r.side} {num(r.qty, 4)} refused: {r.reason}</td></tr>
+                ))}
+              </tbody>
+            </table></div>
+          </>
+        )}
+    </details>
+  );
+}
+
 export function Strategies({ connection, fail, picker }: { connection: Connection; fail: Fail; picker: ReactNode }) {
   const [rows, setRows] = useState<Instance[] | null>(null);
   const [catalogue, setCatalogue] = useState<Catalogue | null>(null);
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
   const [editing, setEditing] = useState<number | "new" | null>(null);
-  const load = useCallback(() => { api<Instance[]>(`connections/${connection.id}/instances`).then(setRows).catch(fail); }, [connection.id, fail]);
+  const [decisions, setDecisions] = useState<Record<number, Decision | null>>({});
+  const load = useCallback(() => {
+    api<Instance[]>(`connections/${connection.id}/instances`).then(setRows).catch(fail);
+    api<Summary>(`connections/${connection.id}/summary`)
+      .then((s) => setDecisions(Object.fromEntries(s.instances.map((x) => [x.id, x.last_decision])))).catch(fail);
+  }, [connection.id, fail]);
   useEffect(load, [load]);
   useEffect(() => {
     api<Catalogue>("strategies").then(setCatalogue).catch(fail);
@@ -401,6 +452,7 @@ export function Strategies({ connection, fail, picker }: { connection: Connectio
           </div>
           <p>{label(i.strategy)}{Object.keys(i.params).length ? ` (${Object.entries(i.params).map(([k, v]) => `${catalogue.strategies.find((s) => s.id === i.strategy)?.params[k]?.label ?? k}: ${v}`).join(", ")})` : ""} · {pct(i.allocation_pct)} of the budget ({num(connection.budget * i.allocation_pct)} {connection.currency}) · {i.symbols.join(", ")}</p>
           {i.paused && i.pause_reason && <div className="notice">Paused: {i.pause_reason}</div>}
+          {editing !== i.id && <Explanation i={i} connection={connection} spec={catalogue.strategies.find((s) => s.id === i.strategy)} decision={decisions[i.id]} />}
           {editing === i.id
             ? <StrategyForm connection={connection} existing={i} catalogue={catalogue} exchange={exchange} free={Math.max(0, 1 - used + i.allocation_pct)} fail={fail} onDone={done} onCancel={() => setEditing(null)} />
             : (

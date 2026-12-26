@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..db import InstanceRunRow, OrderRow, SnapshotRow, StrategyInstanceRow, UserRow, aware, utcnow
+from ..db import AuditRow, InstanceRunRow, OrderRow, SnapshotRow, StrategyInstanceRow, UserRow, aware, utcnow
 from ..ledger import build_slice, instance_fills
 from .connections import connection_json, instance_json, live_instances, own_connection
 from .deps import current_user, get_db
@@ -27,11 +27,19 @@ def summary(connection_id: int, db: Session = Depends(get_db), user: UserRow = D
         allocated = conn.budget * inst.allocation_pct
         sl = build_slice(allocated, instance_fills(db, inst.id))
         equity = sl.equity(prices)
+        decided = db.scalar(select(AuditRow).where(
+            AuditRow.instance_id == inst.id, AuditRow.category == "decision", AuditRow.action == "rebalance",
+        ).order_by(AuditRow.id.desc()).limit(1))
         run = db.scalar(select(InstanceRunRow).where(InstanceRunRow.instance_id == inst.id).order_by(InstanceRunRow.id.desc()).limit(1))
         instances.append({
             **instance_json(inst), "allocated": allocated, "equity": equity, "cash": sl.cash,
             "profit": equity - allocated, "realised": sl.realised, "fees": sl.fees,
             "last_run": {"date": run.bar_date, "status": run.status, "detail": run.detail} if run else None,
+            "last_decision": {
+                "ts": decided.ts, "bar_date": decided.detail.get("bar_date"), "last_bar": decided.detail.get("last_bar"),
+                "target_weights": decided.detail.get("target_weights", {}), "reasons": decided.detail.get("reasons", {}),
+                "orders": decided.detail.get("orders", []), "rejected": decided.detail.get("rejected", []),
+            } if decided else None,
             "positions": [
                 {"symbol": s, "qty": p.qty, "avg_price": p.avg_price, "price": prices.get(s),
                  "market_value": p.qty * prices.get(s, p.avg_price), "unrealised": p.qty * (prices.get(s, p.avg_price) - p.avg_price)}

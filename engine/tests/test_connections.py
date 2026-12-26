@@ -115,6 +115,8 @@ def test_strategy_rules(two_users):
     url = f"/api/connections/{cid}/instances"
     catalogue = a.get("/api/strategies").json()
     assert {s["id"] for s in catalogue["strategies"]} == {"buy_and_hold", "ma_trend", "mean_reversion"}
+    for item in catalogue["strategies"]:  # every strategy and every setting explains itself
+        assert len(item["how"]) >= 2 and item["notes"] and all(rule["help"] for rule in item["params"].values())
 
     first = a.post(url, json=INSTANCE).json()
     assert first["symbols"] == ["AAA", "BBB"] and first["params"] == {"window": 200}

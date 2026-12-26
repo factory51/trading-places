@@ -140,3 +140,11 @@ td.wrap { white-space: normal; overflow-wrap: anywhere; }
 table.log td { vertical-align: top; }
 pre { margin: 6px 0 0; padding: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow-y: auto; }
 .tile .value.small { font-size: 18px; line-height: 36px; }
+
+details.explain { margin: 0 0 12px; }
+details.explain h3 { font-size: 13px; margin: 14px 0 6px; }
+details.explain p { margin: 0 0 8px; max-width: 75ch; }
+details.explain dl { margin: 0 0 12px; display: grid; gap: 8px; max-width: 75ch; }
+details.explain dt { font-weight: 600; }
+details.explain dd { margin: 0; color: var(--text-secondary); }
+.field .hint + .hint { margin-top: 2px; }
