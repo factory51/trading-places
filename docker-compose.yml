@@ -1,6 +1,6 @@
 x-engine: &engine
   build: ./engine
-  env_file: .env
+  env_file: ${ENV_FILE:-.env}
   environment:
     DATABASE_URL: postgresql+psycopg://autotrader:${POSTGRES_PASSWORD}@postgres:5432/autotrader
     DATA_DIR: /data
@@ -26,21 +26,31 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # Brings the database schema up to date, then exits.
+  migrate:
+    <<: *engine
+    command: ["python", "-m", "autotrader.migrate"]
+    restart: "no"
+
   # Places orders. The only service that talks to the broker.
   runner:
     <<: *engine
     command: ["python", "-m", "autotrader.runner"]
+    depends_on: &migrated
+      migrate:
+        condition: service_completed_successfully
 
   # Reads the database only; never holds broker keys in use.
   api:
     <<: *engine
     command: ["uvicorn", "autotrader.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    depends_on: *migrated
 
   web:
     build: ./web
     depends_on: [api]
     ports:
-      - "127.0.0.1:8080:80"   # local only; put a reverse proxy with TLS in front before exposing
+      - "127.0.0.1:${WEB_PORT:-8080}:80"   # local only; put a reverse proxy with TLS in front before exposing
     restart: unless-stopped
 
 volumes:

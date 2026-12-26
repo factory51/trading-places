@@ -5,11 +5,11 @@ from datetime import date, datetime, time, timedelta, timezone
 from alpaca.common.exceptions import APIError
 from alpaca.data.enums import Adjustment, DataFeed
 from alpaca.data.historical import StockHistoricalDataClient
-from alpaca.data.requests import StockBarsRequest
+from alpaca.data.requests import StockBarsRequest, StockLatestTradeRequest
 from alpaca.data.timeframe import TimeFrame
 from alpaca.trading.client import TradingClient
-from alpaca.trading.enums import OrderSide, TimeInForce
-from alpaca.trading.requests import MarketOrderRequest
+from alpaca.trading.enums import AssetClass, OrderSide, QueryOrderStatus, TimeInForce
+from alpaca.trading.requests import GetOrdersRequest, MarketOrderRequest
 
 from ..core.broker import BarSource, Broker
 from ..core.models import BUY, Account, Order, OrderIntent, Position
@@ -25,9 +25,18 @@ class AlpacaPaperBroker(Broker):
     """Alpaca paper-trading account. `paper=True` is hard-coded: this class
     cannot reach a live account whatever keys it is given."""
 
+    # One Alpaca account holds stocks and crypto side by side; each adapter
+    # sees and cancels only its own kind, so the two can be separate connections.
+    ASSET_CLASSES = frozenset({AssetClass.US_EQUITY})
+    TIME_IN_FORCE = TimeInForce.DAY
+
     def __init__(self, key: str, secret: str):
         _require(key, secret)
         self.client = TradingClient(key, secret, paper=True)
+
+    @staticmethod
+    def _symbol(symbol: str) -> str:
+        return symbol
 
     def get_account(self) -> Account:
         a = self.client.get_account()
@@ -35,8 +44,8 @@ class AlpacaPaperBroker(Broker):
 
     def get_positions(self) -> dict[str, Position]:
         return {
-            p.symbol: Position(p.symbol, float(p.qty), float(p.avg_entry_price), float(p.market_value or 0))
-            for p in self.client.get_all_positions()
+            self._symbol(p.symbol): Position(self._symbol(p.symbol), float(p.qty), float(p.avg_entry_price), float(p.market_value or 0))
+            for p in self.client.get_all_positions() if p.asset_class in self.ASSET_CLASSES
         }
 
     def submit_order(self, intent: OrderIntent) -> Order:
@@ -47,7 +56,7 @@ class AlpacaPaperBroker(Broker):
             symbol=intent.symbol,
             qty=intent.qty,
             side=OrderSide.BUY if intent.side == BUY else OrderSide.SELL,
-            time_in_force=TimeInForce.DAY,
+            time_in_force=self.TIME_IN_FORCE,
             client_order_id=intent.client_order_id or None,
         )
         return self._to_order(self.client.submit_order(req))
@@ -61,7 +70,11 @@ class AlpacaPaperBroker(Broker):
             raise
 
     def cancel_all_orders(self) -> int:
-        return len(self.client.cancel_orders())
+        mine = [o for o in self.client.get_orders(GetOrdersRequest(status=QueryOrderStatus.OPEN, limit=500))
+                if o.asset_class in self.ASSET_CLASSES]
+        for o in mine:
+            self.client.cancel_order_by_id(o.id)
+        return len(mine)
 
     def is_market_open(self) -> bool:
         return bool(self.client.get_clock().is_open)
@@ -108,3 +121,8 @@ class AlpacaBars(BarSource):
                 raise RuntimeError(f"no bars returned for {s}")
             out[s] = normalise(df.xs(s, level=0))
         return out
+
+    def latest_price(self, symbol):
+        trades = self.client.get_stock_latest_trade(StockLatestTradeRequest(symbol_or_symbols=symbol, feed=self.feed))
+        trade = trades.get(symbol)
+        return float(trade.price) if trade else None

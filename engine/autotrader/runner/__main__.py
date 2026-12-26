@@ -1,42 +1,32 @@
 from __future__ import annotations
 
 import logging
-import time
 
-from ..alerts import Alerter
+import httpx
+
 from ..config import get_settings
-from ..data.sources import CachedBars
 from ..db import make_session_factory
-from ..risk.guard import RiskGuard, RiskLimits
-from ..strategies.library import make_strategy
+from ..exchanges.registry import load_builtin
 from .loop import Runner
+
+
+def telegram(token: str, chat: str):
+    def send(message: str) -> None:
+        if token and chat:
+            httpx.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                       json={"chat_id": chat, "text": f"autotrader: {message}"[:3500]}, timeout=10)
+
+    return send
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    log = logging.getLogger("autotrader.runner")
     s = get_settings()
     s.check_mode()
-
-    if not s.alpaca_paper_key or not s.alpaca_paper_secret:
-        log.warning("No Alpaca paper keys in .env. Add ALPACA_PAPER_KEY / ALPACA_PAPER_SECRET and restart the runner.")
-        while True:
-            time.sleep(3600)
-
-    from ..brokers.alpaca_paper import AlpacaBars, AlpacaPaperBroker
-
-    sf = make_session_factory(s.database_url)
-    alerter = Alerter(sf, s.telegram_bot_token, s.telegram_chat_id)
-    runner = Runner(
-        settings=s,
-        broker=AlpacaPaperBroker(s.alpaca_paper_key, s.alpaca_paper_secret),
-        bars=CachedBars(AlpacaBars(s.alpaca_paper_key, s.alpaca_paper_secret, s.alpaca_data_feed), s.data_dir),
-        strategy=make_strategy(s.strategy),
-        guard=RiskGuard(RiskLimits.from_settings(s)),
-        alerter=alerter,
-        session_factory=sf,
-    )
-    alerter.info(f"Runner started: mode={s.mode} strategy={s.strategy} symbols={s.symbols}")
+    exchanges = load_builtin()
+    runner = Runner(s, make_session_factory(s.database_url), exchanges,
+                    notify=telegram(s.telegram_bot_token, s.telegram_chat_id))
+    logging.getLogger("autotrader.runner").info("runner started: mode=%s exchanges=%s", s.mode, ",".join(exchanges))
     runner.run_forever()
 
 

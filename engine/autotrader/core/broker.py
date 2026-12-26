@@ -36,3 +36,7 @@ class BarSource(ABC):
 
     @abstractmethod
     def get_daily_bars(self, symbols: list[str], start: date, end: date) -> dict[str, pd.DataFrame]: ...
+
+    def latest_price(self, symbol: str) -> float | None:
+        """Most recent traded price, where the source can give one."""
+        return None

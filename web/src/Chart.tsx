@@ -5,10 +5,10 @@ export type Series = { name: string; color: string; points: { t: number; v: numb
 const H = 260;
 const PAD = { top: 12, right: 12, bottom: 22, left: 52 };
 
-const money = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: v >= 1000 ? 0 : 2 });
+const money = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: Math.abs(v) >= 1000 ? 0 : 2 });
 
 /** Line chart on one shared value axis, with a crosshair and tooltip. */
-export default function LineChart({ series, withTime = false }: { series: Series[]; withTime?: boolean }) {
+export default function LineChart({ series, withTime = false, showLegend = false }: { series: Series[]; withTime?: boolean; showLegend?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(600);
   const [hover, setHover] = useState<number | null>(null);
@@ -46,13 +46,16 @@ export default function LineChart({ series, withTime = false }: { series: Series
   const yTicks = [0, 1, 2, 3, 4].map((i) => v0 + ((v1 - v0) * i) / 4);
   const xTicks = [0, 1, 2, 3].map((i) => t0 + ((t1 - t0) * i) / 3);
 
+  const xLabels = xTicks.map((t) =>
+    new Date(t).toLocaleDateString(undefined, withTime ? { month: "short", day: "numeric" } : { year: "numeric", month: "short" }));
+
   const nearest = (s: Series, t: number) =>
     s.points.reduce((best, p) => (Math.abs(p.t - t) < Math.abs(best.t - t) ? p : best), s.points[0]);
   const hoverT = hover === null ? null : nearest(shown[0], hover).t;
 
   return (
     <div>
-      {shown.length > 1 && (
+      {(shown.length > 1 || showLegend) && (
         <div className="legend">
           {shown.map((s) => (
             <span key={s.name}><i style={{ background: s.color }} />{s.name}</span>
@@ -78,7 +81,7 @@ export default function LineChart({ series, withTime = false }: { series: Series
           ))}
           {xTicks.map((t, i) => (
             <text key={t} x={x(t)} y={H - 6} textAnchor={i === 0 ? "start" : i === 3 ? "end" : "middle"}>
-              {new Date(t).toLocaleDateString(undefined, withTime ? { month: "short", day: "numeric" } : { year: "numeric", month: "short" })}
+              {xLabels[i] === xLabels[i - 1] ? "" : xLabels[i]}
             </text>
           ))}
           {shown.map((s) => (

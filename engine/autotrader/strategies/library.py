@@ -65,6 +65,53 @@ class MeanReversion(Strategy):
 STRATEGIES = {c.name: c for c in (BuyAndHold, MATrend, MeanReversion)}
 
 
+# What the dashboard shows and what parameters a user may set, with bounds.
+STRATEGY_INFO = {
+    "buy_and_hold": {
+        "label": "Buy and hold",
+        "description": "Equal weight in every symbol, always. The baseline to beat.",
+        "params": {},
+    },
+    "ma_trend": {
+        "label": "Moving-average trend",
+        "description": "Hold a symbol only while its close is above its N-day moving average.",
+        "params": {"window": {"label": "Average length (days)", "type": "int", "default": 200, "min": 10, "max": 400}},
+    },
+    "mean_reversion": {
+        "label": "Mean reversion",
+        "description": "Buy a symbol that has dropped well below its N-day mean; sell once it is back at the mean.",
+        "params": {
+            "window": {"label": "Average length (days)", "type": "int", "default": 20, "min": 5, "max": 200},
+            "entry_z": {"label": "Entry distance (standard deviations)", "type": "float", "default": 1.5, "min": 0.5, "max": 4.0},
+        },
+    },
+}
+
+
+def clean_params(name: str, params: dict | None) -> dict:
+    """Validated parameters for a strategy, with defaults filled in."""
+    if name not in STRATEGY_INFO:
+        raise ValueError(f"unknown strategy {name!r}; choose from {sorted(STRATEGY_INFO)}")
+    spec = STRATEGY_INFO[name]["params"]
+    params = dict(params or {})
+    unknown = set(params) - set(spec)
+    if unknown:
+        raise ValueError(f"unknown parameter(s) for {name}: {', '.join(sorted(unknown))}")
+    out = {}
+    for key, rule in spec.items():
+        value = params.get(key, rule["default"])
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{key} must be a number")
+        if rule["type"] == "int":
+            if int(value) != value:
+                raise ValueError(f"{key} must be a whole number")
+            value = int(value)
+        if not rule["min"] <= value <= rule["max"]:
+            raise ValueError(f"{key} must be between {rule['min']} and {rule['max']}")
+        out[key] = value
+    return out
+
+
 def make_strategy(name: str, **params) -> Strategy:
     if name not in STRATEGIES:
         raise ValueError(f"unknown strategy {name!r}; choose from {sorted(STRATEGIES)}")

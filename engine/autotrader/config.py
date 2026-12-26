@@ -35,7 +35,13 @@ class Settings(BaseSettings):
     max_orders_per_day: int = 20
     kill_switch: bool = False
 
-    dashboard_token: str = ""
+    # One-time key that authorises creating the admin account on first run.
+    setup_key: str = ""
+    # Fernet key that encrypts stored exchange credentials.
+    secrets_key: str = ""
+    cookie_secure: bool = False  # set to 1 once the site is served over HTTPS
+    session_days: int = 14
+    invite_days: int = 7
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
 
