@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from . import accounts, audit_routes, connections, dashboard, legacy, portfolio
+from . import accounts, audit_routes, backtests, connections, dashboard, legacy, portfolio
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 app = FastAPI(title="autotrader", docs_url=None, redoc_url=None, openapi_url=None)
@@ -32,5 +32,6 @@ app.include_router(accounts.router)
 app.include_router(audit_routes.router)
 app.include_router(connections.router)
 app.include_router(portfolio.router)
+app.include_router(backtests.router)
 app.include_router(legacy.router)
 app.include_router(dashboard.router)

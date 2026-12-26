@@ -189,6 +189,9 @@ class StrategyInstanceRow(Base):
     max_daily_loss_pct: Mapped[float] = mapped_column(Float)
     max_drawdown_pct: Mapped[float] = mapped_column(Float)
     max_orders_per_day: Mapped[int] = mapped_column(Integer)
+    # Profit target, stop-loss, longest holding, wait before rebuying (see strategies/exits.py).
+    exits: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    exit_state: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # symbol -> when and why a rule sold it
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     wind_down: Mapped[bool] = mapped_column(Boolean, default=False)  # sell everything, then stop
     paused: Mapped[bool] = mapped_column(Boolean, default=False)

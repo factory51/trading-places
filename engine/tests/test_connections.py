@@ -114,7 +114,7 @@ def test_strategy_rules(two_users):
     cid = connect(a).json()["id"]
     url = f"/api/connections/{cid}/instances"
     catalogue = a.get("/api/strategies").json()
-    assert {s["id"] for s in catalogue["strategies"]} == {"buy_and_hold", "ma_trend", "mean_reversion"}
+    assert {s["id"] for s in catalogue["strategies"]} == {"buy_and_hold", "ma_trend", "mean_reversion", "rsi_pullback"}
     for item in catalogue["strategies"]:  # every strategy and every setting explains itself
         assert len(item["how"]) >= 2 and item["notes"] and all(rule["help"] for rule in item["params"].values())
 

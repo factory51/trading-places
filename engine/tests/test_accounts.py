@@ -199,6 +199,7 @@ SIGNED_IN_ONLY = [
     ("get", "/api/connections/{connection_id}/summary", "/api/connections/1/summary"),
     ("get", "/api/connections/{connection_id}/equity", "/api/connections/1/equity"),
     ("get", "/api/connections/{connection_id}/orders", "/api/connections/1/orders"),
+    ("post", "/api/connections/{connection_id}/backtest", "/api/connections/1/backtest"),
     ("patch", "/api/instances/{instance_id}", "/api/instances/1"),
     ("post", "/api/instances/{instance_id}/actions/{action}", "/api/instances/1/actions/pause"),
 ]

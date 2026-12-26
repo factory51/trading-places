@@ -148,3 +148,7 @@ details.explain dl { margin: 0 0 12px; display: grid; gap: 8px; max-width: 75ch;
 details.explain dt { font-weight: 600; }
 details.explain dd { margin: 0; color: var(--text-secondary); }
 .field .hint + .hint { margin-top: 2px; }
+
+.backtest { margin: 14px 0; padding-top: 12px; border-top: 1px solid var(--border); }
+.backtest .report { margin-top: 12px; }
+.backtest .report p { max-width: 80ch; }

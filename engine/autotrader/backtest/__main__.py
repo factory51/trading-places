@@ -14,6 +14,7 @@ from ..data.sources import CachedBars, CsvBars, SyntheticBars
 from ..db import BacktestRow, make_session_factory
 from ..risk.guard import RiskLimits
 from ..strategies.library import STRATEGIES, make_strategy
+from ..strategies.exits import ExitRules
 from .engine import run_backtest
 
 
@@ -32,6 +33,10 @@ def main() -> None:
     p.add_argument("--slippage-bps", type=float, default=5.0)
     p.add_argument("--split", type=float, default=0.7, help="fraction of history treated as in-sample")
     p.add_argument("--params", default="{}", help='strategy parameters as JSON, e.g. \'{"window": 100}\'')
+    p.add_argument("--take-profit", type=float, help="sell a holding this far above its cost, e.g. 0.03 for 3%%")
+    p.add_argument("--stop-loss", type=float, help="sell a holding this far below its cost, e.g. 0.05 for 5%%")
+    p.add_argument("--max-hold-days", type=int, help="sell a holding after this many days")
+    p.add_argument("--rebuy-wait-days", type=int, default=0, help="days to stay out of a symbol after such a sale")
     p.add_argument("--with-halts", action="store_true", help="stop trading when a loss limit is hit, as live does")
     p.add_argument("--no-limits", action="store_true", help="skip the risk guard entirely")
     p.add_argument("--no-save", action="store_true")
@@ -69,6 +74,7 @@ def main() -> None:
         band=s.rebalance_band_pct,
         benchmark=bars[a.benchmark],
         split=a.split,
+        exits=ExitRules(a.take_profit, a.stop_loss, a.max_hold_days, a.rebuy_wait_days),
     )
 
     m = result.metrics
@@ -81,7 +87,8 @@ def main() -> None:
         r = m.get(key)
         if r:
             print(f"{label:16}{r['total_return']:>10.1%}{r['cagr']:>9.1%}{r['max_drawdown']:>9.1%}{r['sharpe']:>8.2f}")
-    print(f"trades: {m['trades']}   fees: {m['fees']:.2f}   orders rejected by risk guard: {result.rejections}")
+    print(f"trades: {m['trades']}   fees: {m['fees']:.2f}   orders rejected by risk guard: {result.rejections}"
+          + (f"   sales by exit rules: {m['exits']}" if "exits" in m else ""))
     if result.halted:
         print(f"HALTED {result.halted}")
 

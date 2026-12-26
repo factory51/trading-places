@@ -22,7 +22,8 @@ from ..data.sources import CachedBars
 from ..db import (ExchangeConnectionRow, FillRow, InstanceRunRow, OrderRow, SnapshotRow, StrategyInstanceRow, UserRow,
                   aware, get_control)
 from ..exchanges.registry import ExchangeSpec
-from ..ledger import Slice, apply_order_update, build_slice, instance_fills
+from ..ledger import Slice, apply_order_update, build_slice, instance_fills, held_since
+from ..strategies.exits import ExitRules, apply_exits
 from ..risk.guard import Rejection, RiskGuard, RiskLimits
 from ..strategies.base import Context
 from ..strategies.library import make_strategy
@@ -365,7 +366,8 @@ class Runner:
 
         account = broker.get_account()
         broker_positions = broker.get_positions()
-        sl = build_slice(conn.budget * inst.allocation_pct, instance_fills(db, inst.id))
+        fills = instance_fills(db, inst.id)
+        sl = build_slice(conn.budget * inst.allocation_pct, fills)
         for symbol, p in sl.positions.items():  # something held that is no longer on the symbol list
             if symbol not in prices:
                 bp = broker_positions.get(symbol)
@@ -374,6 +376,8 @@ class Runner:
         positions = sl.priced(prices)
 
         reasons: dict[str, str] = {}
+        exits: list[dict] = []
+        state = inst.exit_state or {}
         if inst.wind_down:
             weights = {s: 0.0 for s in set(inst.symbols) | set(positions)}
             reasons = {s: "The strategy is winding down, so everything it holds is sold." for s in weights}
@@ -382,6 +386,8 @@ class Runner:
             reasons = strategy.explain(Context(history, positions))
             for symbol in positions:
                 weights.setdefault(symbol, 0.0)
+            weights, reasons, state, exits = apply_exits(ExitRules.from_dict(inst.exits), weights, reasons, positions, prices,
+                                                         held_since(fills), bar_date, inst.exit_state or {})
         limits = self._limits(inst, sl)
         weights = cap_weights(weights, limits.max_position_pct, limits.max_gross_exposure_pct)
         intents = orders_for_targets(weights, equity, positions, prices, max(self.cfg.min_trade_value, spec.min_order_value),
@@ -399,10 +405,12 @@ class Runner:
             "slice_equity": round(equity, 2), "slice_cash": round(sl.cash, 2),
             "prices": {s: round(p, 4) for s, p in prices.items()},
             "target_weights": {s: round(w, 4) for s, w in weights.items()},
-            "reasons": reasons,
+            "reasons": reasons, "exits": exits, "exit_rules": inst.exits or {},
             "orders": [{"symbol": i.symbol, "side": i.side, "qty": i.qty} for i in approved],
             "rejected": [{"symbol": r.intent.symbol, "side": r.intent.side, "qty": r.intent.qty, "reason": r.reason} for r in rejected],
         })
+        if state != (inst.exit_state or {}):  # after the log entry, which is written on its own connection
+            inst.exit_state = state
 
         def with_id(it: OrderIntent) -> OrderIntent:
             return replace(it, client_order_id=f"at-{bar_date:%Y%m%d}-i{inst.id}-{it.symbol.replace('/', '')}-{it.side}")

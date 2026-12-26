@@ -1,6 +1,6 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from "react";
 import {
-  Catalogue, Connection, Decision, EquityData, Exchange, Instance, InstanceSummary, OrderRow, Summary, Unauthorized,
+  BacktestResult, Catalogue, Connection, Decision, EquityData, Exchange, Instance, InstanceSummary, OrderRow, Summary, Unauthorized,
   api, message, num, pct, signed, when,
 } from "./api";
 import LineChart from "./Chart";
@@ -300,19 +300,35 @@ function StrategyForm({ connection, existing, catalogue, exchange, free, fail, o
   const [limits, setLimits] = useState<Record<string, string>>(
     Object.fromEntries(LIMITS.map(([k]) => [k, asPct(existing ? (existing[k] as number) : ceil[k])])));
   const [maxOrders, setMaxOrders] = useState(String(existing?.max_orders_per_day ?? ceil.max_orders_per_day));
+  const [exits, setExits] = useState<Record<string, string>>(Object.fromEntries(Object.entries(catalogue.exit_settings).map(
+    ([k, r]) => [k, existing?.exits[k] === undefined ? "" : r.type === "pct" ? asPct(existing.exits[k]) : String(existing.exits[k])])));
   const act = useAction(fail, onDone);
   const id = existing ? `s${existing.id}` : "new";
   const shareN = Number(share) / 100;
 
+  const [years, setYears] = useState("5");
+  const [tested, setTested] = useState<BacktestResult | null>(null);
+  const test = useAction(fail, () => undefined);
+  const runTest = () => test.run(async () => {
+    setTested(null);
+    setTested(await api<BacktestResult>(`connections/${connection.id}/backtest`, "POST", { ...build(), years: Number(years) }));
+  });
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    const body = build();
+    act.run(() => existing ? api(`instances/${existing.id}`, "PATCH", body) : api(`connections/${connection.id}/instances`, "POST", body));
+  };
+  const build = () => {
     const body = {
       name, strategy,
       params: Object.fromEntries(Object.entries(spec.params).map(([k, r]) => [k, params[k] === undefined || params[k] === "" ? r.default : Number(params[k])])),
       symbols: symbols.split(/[\s,]+/).filter(Boolean), allocation_pct: shareN,
       ...Object.fromEntries(LIMITS.map(([k]) => [k, Number(limits[k]) / 100])), max_orders_per_day: Number(maxOrders),
+      exits: Object.fromEntries(Object.entries(catalogue.exit_settings).filter(([k]) => exits[k].trim() !== "")
+        .map(([k, r]) => [k, r.type === "pct" ? Number(exits[k]) / 100 : Number(exits[k])])),
     };
-    act.run(() => existing ? api(`instances/${existing.id}`, "PATCH", body) : api(`connections/${connection.id}/instances`, "POST", body));
+    return body;
   };
 
   return (
@@ -336,6 +352,15 @@ function StrategyForm({ connection, existing, catalogue, exchange, free, fail, o
         ))}
       </div>
       <TextField id={`${id}-symbols`} label="Symbols it may trade" value={symbols} onChange={setSymbols} hint={`Separated by commas. ${exchange?.symbol_hint || "For example SPY, QQQ"}.`} />
+      <details open={Object.keys(existing?.exits ?? {}).length > 0}>
+        <summary>Taking profit and cutting losses</summary>
+        <p className="muted hint" style={{ marginTop: 10 }}>Optional rules on top of the strategy, checked once a day against the latest close and measured from what each holding cost. Leave a box empty to switch that rule off.</p>
+        <div className="grid2">
+          {Object.entries(catalogue.exit_settings).map(([k, r]) => (
+            <TextField key={k} id={`${id}-x-${k}`} label={r.label} value={exits[k]} onChange={(v) => setExits({ ...exits, [k]: v })} hint={r.help} />
+          ))}
+        </div>
+      </details>
       <details>
         <summary>Risk limits</summary>
         <div className="grid2" style={{ marginTop: 10 }}>
@@ -345,6 +370,19 @@ function StrategyForm({ connection, existing, catalogue, exchange, free, fail, o
           <TextField id={`${id}-orders`} label="Orders per day" value={maxOrders} onChange={setMaxOrders} hint={`At most ${ceil.max_orders_per_day}`} />
         </div>
       </details>
+      <div className="backtest">
+        <div className="row">
+          <button type="button" onClick={runTest} disabled={test.busy}>{test.busy ? "Testing…" : "Test on past prices"}</button>
+          <label className="muted">over the last{" "}
+            <select value={years} onChange={(e) => setYears(e.target.value)}>
+              <option value="1">year</option><option value="3">3 years</option><option value="5">5 years</option><option value="10">10 years</option>
+            </select>
+          </label>
+          <span className="muted hint">Runs these exact settings on real past prices. Nothing is saved or traded.</span>
+        </div>
+        {test.error && <div className="notice">{test.error}</div>}
+        {tested && <BacktestReport r={tested} />}
+      </div>
       {existing && <p className="muted hint">Changing the share or the symbols takes effect at the next rebalance: the strategy buys or sells to fit.</p>}
       {act.error && <div className="notice">{act.error}</div>}
       <div className="row">
@@ -352,6 +390,45 @@ function StrategyForm({ connection, existing, catalogue, exchange, free, fail, o
         <button type="button" onClick={onCancel}>Cancel</button>
       </div>
     </form>
+  );
+}
+
+const share = (v: number | null) => (v === null ? "–" : signed(v * 100, 1) + "%");
+
+/** What the settings in the form would have done on past prices, beside simply holding the same symbols. */
+function BacktestReport({ r }: { r: BacktestResult }) {
+  const series = [
+    { name: "These settings", color: "var(--series-1)", points: r.points.map(([d, v]) => ({ t: Date.parse(d), v })) },
+    { name: "Just holding the same symbols", color: "var(--series-2)", points: r.points.map(([d, , v]) => ({ t: Date.parse(d), v })) },
+  ];
+  const ahead = r.strategy.end_value - r.hold.end_value;
+  const rows: [string, BacktestResult["strategy"]][] = [["These settings", r.strategy], ["Just holding the same symbols", r.hold]];
+  return (
+    <div className="report">
+      <p>
+        From {r.from} to {r.to}, {num(r.start_cash)} {r.currency} would have become <strong>{num(r.strategy.end_value)}</strong>.
+        Simply holding the same symbols would have made it {num(r.hold.end_value)}, which is {num(Math.abs(ahead))} {ahead >= 0 ? "less" : "more"}.
+      </p>
+      <div className="scroll"><table>
+        <thead><tr><th /><th className="num">End value</th><th className="num">Total</th><th className="num">Per year</th><th className="num">Worst fall</th></tr></thead>
+        <tbody>
+          {rows.map(([label, m]) => (
+            <tr key={label}><td>{label}</td><td className="num">{num(m.end_value)}</td><td className="num">{share(m.total_return)}</td>
+              <td className="num">{share(m.cagr)}</td><td className="num">{m.max_drawdown === null ? "–" : "−" + pct(m.max_drawdown)}</td></tr>
+          ))}
+        </tbody>
+      </table></div>
+      <LineChart series={series} showLegend />
+      <p className="muted hint">
+        {r.trades} trades over {r.days} trading days{r.exit_sales ? `, ${r.exit_sales} of them sales by the profit, loss or time rules` : ""}.
+        {" "}Its value changed on {pct(r.days_invested_pct)} of days; the rest of the time it was entirely in cash.
+        {" "}Costs assumed: {num(r.fee_bps / 100, 2)}% fee and {num(r.slippage_bps / 100, 2)}% worse price on every trade.
+        {r.refused ? ` ${r.refused} orders were refused by the risk limits.` : ""}
+      </p>
+      <p className="muted hint">
+        Past prices are not a forecast. Settings tuned until the past looks good usually disappoint afterwards, and the loss limits that would pause a live strategy are not simulated here.
+      </p>
+    </div>
   );
 }
 
@@ -373,6 +450,16 @@ function Explanation({ i, connection, spec, decision }: { i: Instance; connectio
           <dd>How much of this connection's budget ({num(connection.budget)} {connection.currency}) the strategy may use: {num(connection.budget * i.allocation_pct)} {connection.currency}. It never touches the rest. Lower it to keep money out of trading or to make room for another strategy; the strategy sells down to fit at its next rebalance.</dd></div>
         <div><dt>Symbols: {i.symbols.join(", ")}</dt>
           <dd>The only things it may buy. The list is yours to choose: any symbol this exchange trades can go on it. Each symbol gets an equal part ({pct(1 / Math.max(1, i.symbols.length))} with {i.symbols.length}), so a longer list spreads the money thinner.</dd></div>
+        <div><dt>Taking profit and cutting losses{Object.keys(i.exits).length ? "" : ": off"}</dt>
+          <dd>{Object.keys(i.exits).length === 0
+            ? "A holding is sold only when the strategy's own rule says so. Edit can add a profit target, a stop-loss or a longest holding time."
+            : [
+              i.exits.take_profit_pct && `A holding is sold once it closes ${pct(i.exits.take_profit_pct)} above what it cost.`,
+              i.exits.stop_loss_pct && `It is sold once it closes ${pct(i.exits.stop_loss_pct)} below what it cost.`,
+              i.exits.max_hold_days && `It is sold after ${i.exits.max_hold_days} days whatever it has done.`,
+              `After such a sale the symbol is ${i.exits.rebuy_wait_days ? `left alone for ${i.exits.rebuy_wait_days} days` : "free to be bought again at the next daily check"}.`,
+              "These are checked once a day against the latest close, so a sale can be at a different price than the target.",
+            ].filter(Boolean).join(" ")}</dd></div>
         <div><dt>Risk limits</dt>
           <dd>At most {pct(i.max_position_pct)} in one symbol and {pct(i.max_gross_exposure_pct)} invested in total. It pauses itself after losing {pct(i.max_daily_loss_pct)} in a day or falling {pct(i.max_drawdown_pct)} from its peak, and places at most {i.max_orders_per_day} orders a day.</dd></div>
       </dl>

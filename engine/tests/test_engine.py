@@ -233,3 +233,40 @@ def test_strategies_explain_each_decision_in_words():
     flat = Context({"FLAT": frame([100.0] * 10)}, {})
     assert "Not enough price movement" in dip.explain(flat)["FLAT"]
     assert set(BuyAndHold().explain(ctx)) == {"UP", "DOWN"}
+
+
+def test_rsi_pullback_buys_a_dip_in_an_uptrend_and_sells_the_bounce():
+    import pandas as pd
+
+    from autotrader.core.models import Position
+    from autotrader.strategies.base import Context
+    from autotrader.strategies.library import RSIPullback, clean_params, make_strategy, rsi
+
+    def frame(closes):
+        idx = pd.bdate_range("2023-01-02", periods=len(closes))
+        return pd.DataFrame({"open": closes, "high": closes, "low": closes, "close": closes, "volume": 1.0}, index=idx)
+
+    assert rsi(pd.Series([1.0, 2, 3, 4]), 2) == 100 and rsi(pd.Series([4.0, 3, 2, 1]), 2) == 0
+    assert 0 < rsi(pd.Series([10.0, 11, 10.5, 11.5, 11.2]), 2) < 100
+
+    rise = [100 + i * 0.5 for i in range(60)]  # a steady uptrend to 129.5
+    dipped = frame(rise + [127.0, 125.0])  # two sharp down days, still above the long average
+    calm = frame(rise + [130.0, 130.5])
+    falling = frame([130 - i * 0.5 for i in range(60)] + [98.0, 96.0])  # a dip, but in a downtrend
+    s = RSIPullback(rsi_length=2, entry_rsi=10, trend_window=50, exit_window=5)
+    ctx = Context({"DIP": dipped, "CALM": calm, "DOWN": falling}, {})
+    weights, why = s.target_weights(ctx), s.explain(ctx)
+    assert weights["DIP"] > 0 and weights["CALM"] == 0 and weights["DOWN"] == 0
+    assert "a sharp dip, so it is bought." in why["DIP"] and "under 10" in why["DIP"]
+    assert "It is bought only on a sharp dip" in why["CALM"] and "not in an uptrend, so dips are not bought." in why["DOWN"]
+
+    held = {"DIP": Position("DIP", 1.0, 125.0)}
+    still_low = Context({"DIP": dipped}, held)
+    assert s.target_weights(still_low)["DIP"] > 0 and "so it is kept until it closes above it." in s.explain(still_low)["DIP"]
+    bounced = Context({"DIP": frame(rise + [127.0, 125.0, 131.0])}, held)
+    assert s.target_weights(bounced)["DIP"] == 0 and "the bounce has come, so it is sold." in s.explain(bounced)["DIP"]
+    short = Context({"DIP": frame(rise[:20])}, {})
+    assert s.target_weights(short)["DIP"] == 0 and "Not enough price history" in s.explain(short)["DIP"]
+
+    assert clean_params("rsi_pullback", {}) == {"rsi_length": 2, "entry_rsi": 10.0, "trend_window": 200, "exit_window": 5}
+    assert make_strategy("rsi_pullback", **clean_params("rsi_pullback", {"entry_rsi": 25})).entry_rsi == 25

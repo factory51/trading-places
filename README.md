@@ -73,6 +73,21 @@ Order ids are derived from date, strategy instance, symbol and side, so a restar
 
 On the **Strategies** page each strategy has a "How it works, and why it holds what it holds" section. It gives the rule in plain words, what each setting does and why it starts at the value it does, and the latest decision symbol by symbol (for example "Last close 510.94 is 8.7% above its 50-day average of 469.89, so it is held"). The same reasons are stored with every decision in the activity log. The settings, the share of the budget, the symbols and the risk limits are all changed with **Edit**.
 
+## Testing a strategy on past prices
+
+The form for adding or editing a strategy has a **Test on past prices** button. It runs the settings in the form, including the profit, loss and time rules, on up to ten years of the exchange's real daily prices, and shows the result beside simply holding the same symbols: end value, yearly growth, worst fall, a chart, and how many trades it took. Any signed-in user can use it on their own connections; nothing is saved or traded, and each run is noted in the activity log. Past prices are not a forecast.
+
+## Taking profit and cutting losses
+
+Any strategy can have optional exit rules, set under **Edit → Taking profit and cutting losses**: a profit target, a stop-loss, a longest holding time, and a number of days to stay out of a symbol after one of them sells it. They are measured from what each holding cost and checked once a day against the latest close, so a sale happens the day after the price passes the level and can be at a different price. Every sale by a rule is explained in the strategy's latest decision and in the activity log.
+
+Try them in a backtest before relying on them; a small profit target often lowers the result, because it caps the wins and not the losses:
+
+```bash
+docker compose run --rm api python -m autotrader.backtest --strategy mean_reversion \
+  --take-profit 0.02 --stop-loss 0.04 --max-hold-days 10 --rebuy-wait-days 3
+```
+
 ## Exchanges
 
 | Exchange | Trades | When |

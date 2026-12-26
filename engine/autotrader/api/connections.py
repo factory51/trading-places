@@ -13,6 +13,7 @@ from .. import audit, crypto
 from ..config import Settings
 from ..db import ExchangeConnectionRow, StrategyInstanceRow, UserRow, get_control, set_control, utcnow
 from ..ledger import build_slice, instance_fills
+from ..strategies.exits import EXIT_INFO, clean_exits
 from ..strategies.library import STRATEGY_INFO, clean_params
 from .deps import client_ip, current_user, get_cfg, get_db, get_exchanges, require_admin
 
@@ -63,6 +64,7 @@ def instance_json(i: StrategyInstanceRow) -> dict:
         "id": i.id, "connection_id": i.connection_id, "name": i.name, "strategy": i.strategy, "params": i.params,
         "symbols": i.symbols, "allocation_pct": i.allocation_pct, "enabled": i.enabled, "wind_down": i.wind_down,
         "paused": i.paused, "pause_reason": i.pause_reason, "max_orders_per_day": i.max_orders_per_day,
+        "exits": i.exits or {},
         **{f: getattr(i, f) for f in LIMIT_FIELDS}, "created_at": i.created_at,
     }
 
@@ -149,6 +151,7 @@ def list_exchanges(_: UserRow = Depends(current_user), exchanges: dict = Depends
 def list_strategies(_: UserRow = Depends(current_user), cfg: Settings = Depends(get_cfg)):
     return {
         "strategies": [{"id": k, **v} for k, v in STRATEGY_INFO.items()],
+        "exit_settings": EXIT_INFO,
         "limit_ceilings": {f: getattr(cfg, f) for f in LIMIT_FIELDS} | {"max_orders_per_day": cfg.max_orders_per_day},
     }
 
@@ -304,6 +307,7 @@ class InstanceIn(BaseModel):
     max_daily_loss_pct: float | None = None
     max_drawdown_pct: float | None = None
     max_orders_per_day: int | None = None
+    exits: dict | None = None
 
 
 class InstancePatch(BaseModel):
@@ -316,6 +320,14 @@ class InstancePatch(BaseModel):
     max_daily_loss_pct: float | None = None
     max_drawdown_pct: float | None = None
     max_orders_per_day: int | None = None
+    exits: dict | None = None
+
+
+def exit_rules(raw: dict | None) -> dict:
+    try:
+        return clean_exits(raw)
+    except ValueError as e:
+        raise bad(str(e))
 
 
 def clean_symbols(symbols: list[str], spec=None) -> list[str]:
@@ -380,7 +392,7 @@ def add_instance(connection_id: int, body: InstanceIn, request: Request, db: Ses
         connection_id=conn.id, user_id=user.id, name=(body.name.strip() or STRATEGY_INFO[body.strategy]["label"])[:64],
         strategy=body.strategy, params=params, symbols=clean_symbols(body.symbols, exchanges.get(conn.exchange)),
         allocation_pct=check_allocation(db, conn.id, body.allocation_pct), baseline_at=utcnow(),
-        **clean_limits(body, cfg),
+        exits=exit_rules(body.exits), **clean_limits(body, cfg),
     )
     db.add(inst)
     db.flush()
@@ -413,6 +425,8 @@ def update_instance(instance_id: int, body: InstancePatch, request: Request, db:
         inst.baseline_at = utcnow()
     for field, value in clean_limits(body, cfg, inst).items():
         setattr(inst, field, value)
+    if body.exits is not None:
+        inst.exits = exit_rules(body.exits)
     after = instance_json(inst)
     changes = {k: [before[k], after[k]] for k in after if before[k] != after[k]}
     if changes:

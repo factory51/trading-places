@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 import numpy as np
 import pandas as pd
@@ -9,6 +10,7 @@ from ..brokers.simulated import SimulatedBroker
 from ..core.rebalance import cap_weights, orders_for_targets
 from ..risk.guard import RiskGuard, RiskLimits
 from ..strategies.base import Context, Strategy
+from ..strategies.exits import ExitRules, apply_exits
 
 TRADING_DAYS = 252
 
@@ -44,10 +46,15 @@ def compute_metrics(equity: pd.Series) -> dict:
         return {}
     rets = equity.pct_change().dropna()
     years = len(rets) / TRADING_DAYS
+    per_year = TRADING_DAYS
+    if isinstance(equity.index, pd.DatetimeIndex) and len(equity) > 20:
+        # By the calendar, so markets that trade every day are not credited with extra years.
+        years = (equity.index[-1] - equity.index[0]).days / 365.25
+        per_year = len(rets) / years
     total = equity.iloc[-1] / equity.iloc[0] - 1
     cagr = (1 + total) ** (1 / years) - 1 if years > 0 and total > -1 else float("nan")
-    vol = rets.std() * np.sqrt(TRADING_DAYS)
-    sharpe = rets.mean() / rets.std() * np.sqrt(TRADING_DAYS) if rets.std() > 0 else 0.0
+    vol = rets.std() * np.sqrt(per_year)
+    sharpe = rets.mean() / rets.std() * np.sqrt(per_year) if rets.std() > 0 else 0.0
     max_dd = float((1 - equity / equity.cummax()).max())
     return {
         "total_return": float(total),
@@ -71,6 +78,7 @@ def run_backtest(
     band: float = 0.0,
     benchmark: pd.DataFrame | None = None,
     split: float | None = None,
+    exits: ExitRules | None = None,
 ) -> BacktestResult:
     """Replay daily bars through a strategy.
 
@@ -96,6 +104,9 @@ def run_backtest(
     rejections = 0
     halted: str | None = None
     peak = start_cash
+    opened: dict = {}  # symbol -> day its current holding was first bought
+    exit_state: dict = {}
+    exit_count = 0
 
     for i, day in enumerate(dates):
         # 1. Open: fill what was decided after yesterday's close.
@@ -133,6 +144,13 @@ def run_backtest(
         positions = broker.get_positions()
         history = {s: aligned[s].iloc[: i + 1] for s in symbols}
         weights = strategy.target_weights(Context(history, positions))
+        if exits and exits.active:
+            opened = {s: opened.get(s, day.date()) for s in positions}
+            priced = {s: float(p) for s, p in close_prices.items()}
+            # Decided after this close, acted on at the next open: the same one-day lag the runner has.
+            weights, _, exit_state, hit = apply_exits(exits, weights, {}, positions, priced, opened,
+                                                      day.date() + timedelta(days=1), exit_state)
+            exit_count += len(hit)
         if limits:
             weights = cap_weights(weights, limits.max_position_pct, limits.max_gross_exposure_pct)
         intents = orders_for_targets(weights, account.equity, positions, close_prices, min_trade_value, band,
@@ -149,6 +167,8 @@ def run_backtest(
         bench = (b / b.iloc[0] * start_cash).rename("benchmark")
 
     metrics = {"strategy": compute_metrics(equity), "trades": len(trades), "fees": round(broker.fees_paid, 4)}
+    if exits and exits.active:
+        metrics["exits"] = exit_count
     if bench is not None:
         metrics["benchmark"] = compute_metrics(bench)
     if split and 0 < split < 1:

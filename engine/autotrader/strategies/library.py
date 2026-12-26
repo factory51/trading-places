@@ -97,7 +97,74 @@ class MeanReversion(Strategy):
         return out
 
 
-STRATEGIES = {c.name: c for c in (BuyAndHold, MATrend, MeanReversion)}
+def rsi(close, length: int) -> float:
+    """Wilder's relative strength index of the latest close: 0 after nothing
+    but falls, 100 after nothing but rises."""
+    change = close.diff().dropna()
+    gain = change.clip(lower=0).ewm(alpha=1 / length, adjust=False).mean().iloc[-1]
+    loss = (-change.clip(upper=0)).ewm(alpha=1 / length, adjust=False).mean().iloc[-1]
+    if loss == 0:
+        return 100.0 if gain > 0 else 50.0
+    return float(100 - 100 / (1 + gain / loss))
+
+
+class RSIPullback(Strategy):
+    """Buy a short, sharp dip in a symbol that is in a long-term uptrend; sell
+    as soon as it closes back above its short average."""
+
+    name = "rsi_pullback"
+
+    def __init__(self, rsi_length: int = 2, entry_rsi: float = 10.0, trend_window: int = 200, exit_window: int = 5):
+        self.rsi_length, self.entry_rsi = rsi_length, entry_rsi
+        self.trend_window, self.exit_window = trend_window, exit_window
+        self.lookback = max(trend_window, exit_window, rsi_length + 1)
+
+    def _read(self, ctx: Context, symbol: str):
+        close = ctx.history[symbol]["close"]
+        if len(close) < self.lookback:
+            return None
+        last = float(close.iloc[-1])
+        held = symbol in ctx.positions and ctx.positions[symbol].qty > 0
+        return (last, float(close.iloc[-self.trend_window:].mean()), float(close.iloc[-self.exit_window:].mean()),
+                rsi(close.iloc[-max(self.lookback, 20 * self.rsi_length):], self.rsi_length), held)
+
+    def target_weights(self, ctx: Context) -> dict[str, float]:
+        n = len(ctx.history)
+        out = {}
+        for s in ctx.history:
+            read = self._read(ctx, s)
+            if read is None:
+                out[s] = 0.0
+                continue
+            last, trend, short, strength, held = read
+            want = last <= short if held else (last > trend and strength < self.entry_rsi)
+            out[s] = 1.0 / n if want else 0.0
+        return out
+
+    def explain(self, ctx: Context) -> dict[str, str]:
+        out = {}
+        for s in ctx.history:
+            read = self._read(ctx, s)
+            if read is None:
+                out[s] = "Not enough price history yet, so it is not held."
+                continue
+            last, trend, short, strength, held = read
+            if held:
+                out[s] = (f"Already held. Last close {last:,.2f} is above its {self.exit_window}-day average of {short:,.2f}: the bounce has come, so it is sold."
+                          if last > short else
+                          f"Already held. Last close {last:,.2f} is still at or below its {self.exit_window}-day average of {short:,.2f}, so it is kept until it closes above it.")
+            elif last <= trend:
+                out[s] = f"Last close {last:,.2f} is below its {self.trend_window}-day average of {trend:,.2f}: not in an uptrend, so dips are not bought."
+            elif strength < self.entry_rsi:
+                out[s] = (f"In an uptrend (close {last:,.2f} above its {self.trend_window}-day average of {trend:,.2f}) and the "
+                          f"{self.rsi_length}-day RSI is {strength:.0f}, under {self.entry_rsi:g}: a sharp dip, so it is bought.")
+            else:
+                out[s] = (f"In an uptrend, but the {self.rsi_length}-day RSI is {strength:.0f}. It is bought only on a sharp dip, "
+                          f"when that drops under {self.entry_rsi:g}, so it is not held.")
+        return out
+
+
+STRATEGIES = {c.name: c for c in (BuyAndHold, MATrend, MeanReversion, RSIPullback)}
 
 
 # What the dashboard shows and what parameters a user may set, with bounds.
@@ -158,6 +225,42 @@ STRATEGY_INFO = {
                 "label": "Entry distance (standard deviations)", "type": "float", "default": 1.5, "min": 0.5, "max": 4.0,
                 "help": "How unusual a drop must be before it buys. At 1.5 it buys on a drop seen roughly one day in "
                         "fifteen; higher waits for rarer, deeper drops and trades less; lower buys smaller dips more often.",
+            },
+        },
+    },
+    "rsi_pullback": {
+        "label": "RSI pullback",
+        "description": "Buy a sharp dip in a symbol that is in an uptrend; sell on the first bounce.",
+        "how": [
+            "It only looks at symbols trading above their long-term average, meaning in an uptrend. In those it waits for a short, "
+            "sharp dip, measured by the RSI: a 0 to 100 score of how much of the recent movement was down (low) or up (high). "
+            "When the score drops under the entry level it buys.",
+            "It sells as soon as the price closes back above its short average, which is usually within a few days, and then "
+            "waits in cash for the next dip. Most of the time it holds nothing.",
+            "The idea is that brief sell-offs inside a rising market tend to recover quickly. Trades are short and wins are "
+            "small and frequent; the risk is the dip that keeps falling, which it holds all the way down until the price "
+            "manages a close above the short average. A stop-loss (under Taking profit and cutting losses) limits that.",
+        ],
+        "params": {
+            "rsi_length": {
+                "label": "RSI length (days)", "type": "int", "default": 2, "min": 2, "max": 30,
+                "help": "How many days the dip is measured over. 2 is the usual choice for this strategy: it reacts to a "
+                        "couple of bad days in a row. Longer lengths signal less often.",
+            },
+            "entry_rsi": {
+                "label": "Buy when RSI is under", "type": "float", "default": 10.0, "min": 1.0, "max": 50.0,
+                "help": "How sharp the dip must be. 10 is the usual level. Lower (say 5) waits for harder falls and trades "
+                        "less; higher (say 25) buys milder dips more often.",
+            },
+            "trend_window": {
+                "label": "Uptrend average (days)", "type": "int", "default": 200, "min": 20, "max": 400,
+                "help": "A symbol counts as in an uptrend while it closes above its average over this many days. This only "
+                        "filters what may be bought; it does not make trades slow. 200 is the common convention.",
+            },
+            "exit_window": {
+                "label": "Sell above average of (days)", "type": "int", "default": 5, "min": 2, "max": 50,
+                "help": "It sells on the first close above the average of this many days. 5 takes the first bounce; longer "
+                        "holds on for more of the recovery and stays in longer when there is none.",
             },
         },
     },

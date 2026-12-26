@@ -50,6 +50,24 @@ def build_slice(allocated: float, fills) -> Slice:
     return Slice(allocated=float(allocated), cash=cash, positions=positions, realised=realised, fees=fees)
 
 
+def held_since(fills) -> dict:
+    """The day each current holding was opened: its first purchase since it was last at zero."""
+    qty: dict[str, float] = {}
+    opened: dict = {}
+    for f in fills:
+        held = qty.get(f.symbol, 0.0)
+        if f.side == BUY:
+            if held <= 1e-9:
+                opened[f.symbol] = f.ts.date()
+            qty[f.symbol] = held + f.qty
+        else:
+            qty[f.symbol] = held - f.qty
+            if qty[f.symbol] <= 1e-9:
+                qty.pop(f.symbol)
+                opened.pop(f.symbol, None)
+    return opened
+
+
 def instance_fills(db: Session, instance_id: int) -> list[FillRow]:
     return list(db.scalars(select(FillRow).where(FillRow.instance_id == instance_id).order_by(FillRow.id)))
 
