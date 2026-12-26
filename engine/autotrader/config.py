@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     benchmark: str = "SPY"
     run_after_ny: str = "09:45"
     loop_seconds: int = 30
+    closed_loop_seconds: int = 300  # polling interval while the market is closed
     min_trade_value: float = 1.0
     rebalance_band_pct: float = 0.02
 

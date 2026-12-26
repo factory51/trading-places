@@ -6,7 +6,9 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import httpx
 import pandas as pd
+import requests
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -23,6 +25,8 @@ NY = ZoneInfo("America/New_York")
 OPEN_STATUSES = ("new", "accepted", "pending_new", "partially_filled")
 SNAPSHOT_EVERY = timedelta(minutes=5)
 MAX_BAR_AGE_DAYS = 5
+# Failures that mean "no network right now" rather than "something is wrong".
+NETWORK_ERRORS = (requests.ConnectionError, requests.Timeout, httpx.TransportError, ConnectionError, TimeoutError)
 
 
 class Runner:
@@ -41,6 +45,8 @@ class Runner:
         self.sleep = sleep
         self._last_snapshot: datetime | None = None
         self._bench_price: float | None = None
+        self._offline_since: datetime | None = None
+        self._last_error = ""
 
     # ------------------------------------------------------------------ tick
     def tick(self, now: datetime | None = None) -> str:
@@ -241,16 +247,48 @@ class Runner:
         return day_start, peak
 
     # ------------------------------------------------------------------ loop
+    def step(self) -> float:
+        """One pass of the loop. Returns the seconds to wait before the next."""
+        cfg = self.settings
+        try:
+            status = self.tick()
+        except NETWORK_ERRORS as e:
+            # Expected whenever the machine sleeps or drops off the network:
+            # say so once, then retry quietly until the broker answers again.
+            if self._offline_since is None:
+                self._offline_since = datetime.now(timezone.utc)
+                self.alerter.info(f"Offline: cannot reach the broker ({type(e).__name__}). Retrying quietly.")
+            return cfg.loop_seconds
+        except Exception as e:  # noqa: BLE001 - the loop must survive anything a tick throws
+            log.exception("tick failed")
+            msg = f"{type(e).__name__}: {e}"
+            if msg != self._last_error:
+                self.alerter.alert(f"Runner error: {msg}")
+                self._last_error = msg
+            return cfg.loop_seconds
+        self._last_error = ""
+        if self._offline_since is not None:
+            minutes = (datetime.now(timezone.utc) - self._offline_since).total_seconds() / 60
+            self.alerter.info(f"Back online after {minutes:.0f} min offline.")
+            self._offline_since = None
+        return cfg.closed_loop_seconds if status == "closed" else cfg.loop_seconds
+
+    def _kill_pending(self) -> bool:
+        with self.sf() as s:
+            ctl = get_control(s)
+        return ctl.get("kill") == "1" and ctl.get("kill_handled") != "1"
+
+    def wait(self, seconds: float) -> None:
+        """Sleep in short steps so a kill switch pressed during a long
+        market-closed wait is still acted on within one normal interval."""
+        short = self.settings.loop_seconds
+        waited = 0.0
+        while waited < seconds:
+            self.sleep(min(short, seconds - waited))
+            waited += short
+            if waited < seconds and self._kill_pending():
+                return
+
     def run_forever(self) -> None:
-        last_error = ""
         while True:
-            try:
-                self.tick()
-                last_error = ""
-            except Exception as e:  # noqa: BLE001 - the loop must survive broker and network errors
-                log.exception("tick failed")
-                msg = f"{type(e).__name__}: {e}"
-                if msg != last_error:
-                    self.alerter.alert(f"Runner error: {msg}")
-                    last_error = msg
-            self.sleep(self.settings.loop_seconds)
+            self.wait(self.step())

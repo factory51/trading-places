@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+import requests
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -140,3 +141,53 @@ def test_api_auth_and_controls(rig, monkeypatch):
     empty = Settings(_env_file=None, dashboard_token="")
     monkeypatch.setattr(api, "get_settings", lambda: empty)
     assert c.get("/api/status", headers={"Authorization": "Bearer "}).status_code == 401
+
+
+def test_network_outage_is_reported_once_then_recovery_once(rig):
+    runner, broker, alerter, _, settings = rig
+    real = broker.get_account
+
+    def down():
+        raise requests.ConnectionError("Failed to resolve paper-api.alpaca.markets")
+
+    broker.get_account = down
+    assert [runner.step() for _ in range(5)] == [settings.loop_seconds] * 5
+    broker.get_account = real
+    broker.market_open = False
+    runner.step()
+    runner.step()
+    messages = [m for _, m in alerter.sent]
+    assert sum(m.startswith("Offline") for m in messages) == 1
+    assert sum(m.startswith("Back online") for m in messages) == 1
+    assert not alerts(alerter)  # an outage is a notice, not an alert
+
+
+def test_other_errors_still_alert_once_per_distinct_message(rig):
+    runner, broker, alerter, *_ = rig
+
+    def broken():
+        raise ValueError("bad account payload")
+
+    broker.get_account = broken
+    runner.step()
+    runner.step()
+    assert alerts(alerter) == ["Runner error: ValueError: bad account payload"]
+
+
+def test_polls_slowly_when_closed_but_kill_switch_cuts_the_wait_short(rig):
+    runner, broker, _, sf, settings = rig
+    broker.market_open = False
+    assert runner.step() == settings.closed_loop_seconds
+    broker.market_open = True
+    assert runner.step() == settings.loop_seconds
+
+    slept = []
+    runner.sleep = slept.append
+    runner.wait(settings.closed_loop_seconds)
+    assert sum(slept) == settings.closed_loop_seconds and max(slept) == settings.loop_seconds
+    slept.clear()
+    with sf() as s:
+        set_control(s, kill="1", kill_handled="0")
+    runner.wait(settings.closed_loop_seconds)
+    assert slept == [settings.loop_seconds]
+    assert runner.step() == settings.loop_seconds and broker.cancel_calls == 1
