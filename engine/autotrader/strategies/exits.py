@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from ..core.models import Position
+from .base import px
 
 EXIT_INFO = {
     "take_profit_pct": {
@@ -115,7 +116,7 @@ def apply_exits(rules: ExitRules, weights: dict[str, float], reasons: dict[str, 
         price = prices.get(symbol)
         gain = price / pos.avg_price - 1 if price and pos.avg_price else 0.0
         days = max(0, (today - held_since[symbol]).days) if symbol in held_since else 0
-        moved = f"Last close {price:,.2f} is {abs(gain) * 100:.1f}% {'above' if gain >= 0 else 'below'} its cost of {pos.avg_price:,.2f}"
+        moved = f"Last close {px(price)} is {abs(gain) * 100:.1f}% {'above' if gain >= 0 else 'below'} its cost of {px(pos.avg_price)}"
         why = sentence = None
         if rules.stop_loss_pct and gain <= -rules.stop_loss_pct:
             why = f"stop-loss of {rules.stop_loss_pct * 100:g}%"

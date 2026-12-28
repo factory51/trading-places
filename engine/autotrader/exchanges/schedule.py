@@ -55,3 +55,9 @@ class AlwaysOpenSchedule(Schedule):
     def day_start(self, now):
         utc = now.astimezone(timezone.utc)
         return datetime.combine(utc.date(), time(0), tzinfo=timezone.utc)
+
+    def hour_bar(self, now, delay_minutes: int = 2) -> datetime | None:
+        """The hour that has just begun, once the bar of the hour before it has
+        had time to be published; None in the first minutes of the hour."""
+        utc = now.astimezone(timezone.utc)
+        return utc.replace(minute=0, second=0, microsecond=0) if utc.minute >= delay_minutes else None

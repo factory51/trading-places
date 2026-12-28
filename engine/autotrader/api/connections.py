@@ -21,6 +21,7 @@ log = logging.getLogger("autotrader.api")
 router = APIRouter()
 _SYMBOL = re.compile(r"^[A-Z0-9][A-Z0-9./-]{0,15}$")
 MAX_SYMBOLS = 30
+HOURLY_ORDER_FACTOR = 24
 LIMIT_FIELDS = ("max_position_pct", "max_gross_exposure_pct", "max_daily_loss_pct", "max_drawdown_pct")
 
 
@@ -64,7 +65,7 @@ def instance_json(i: StrategyInstanceRow) -> dict:
         "id": i.id, "connection_id": i.connection_id, "name": i.name, "strategy": i.strategy, "params": i.params,
         "symbols": i.symbols, "allocation_pct": i.allocation_pct, "enabled": i.enabled, "wind_down": i.wind_down,
         "paused": i.paused, "pause_reason": i.pause_reason, "max_orders_per_day": i.max_orders_per_day,
-        "exits": i.exits or {},
+        "exits": i.exits or {}, "timeframe": i.timeframe or "1d",
         **{f: getattr(i, f) for f in LIMIT_FIELDS}, "created_at": i.created_at,
     }
 
@@ -151,7 +152,7 @@ def list_exchanges(_: UserRow = Depends(current_user), exchanges: dict = Depends
 def list_strategies(_: UserRow = Depends(current_user), cfg: Settings = Depends(get_cfg)):
     return {
         "strategies": [{"id": k, **v} for k, v in STRATEGY_INFO.items()],
-        "exit_settings": EXIT_INFO,
+        "exit_settings": EXIT_INFO, "hourly_order_factor": HOURLY_ORDER_FACTOR,
         "limit_ceilings": {f: getattr(cfg, f) for f in LIMIT_FIELDS} | {"max_orders_per_day": cfg.max_orders_per_day},
     }
 
@@ -308,6 +309,7 @@ class InstanceIn(BaseModel):
     max_drawdown_pct: float | None = None
     max_orders_per_day: int | None = None
     exits: dict | None = None
+    timeframe: str | None = None
 
 
 class InstancePatch(BaseModel):
@@ -321,6 +323,16 @@ class InstancePatch(BaseModel):
     max_drawdown_pct: float | None = None
     max_orders_per_day: int | None = None
     exits: dict | None = None
+    timeframe: str | None = None
+
+
+def clean_timeframe(value: str | None, spec) -> str:
+    value = value or "1d"
+    allowed = spec.timeframes if spec else ("1d",)
+    if value not in allowed:
+        raise bad(f"{spec.name if spec else 'this exchange'} can only be traded once a day" if value == "1h"
+                  else f"unknown trading frequency {value!r}")
+    return value
 
 
 def exit_rules(raw: dict | None) -> dict:
@@ -344,7 +356,7 @@ def clean_symbols(symbols: list[str], spec=None) -> list[str]:
     return out
 
 
-def clean_limits(body, cfg: Settings, current: StrategyInstanceRow | None = None) -> dict:
+def clean_limits(body, cfg: Settings, current: StrategyInstanceRow | None = None, timeframe: str = "1d") -> dict:
     """Limits may be tightened freely but never loosened past the install's ceilings."""
     out = {}
     for f in LIMIT_FIELDS:
@@ -358,8 +370,9 @@ def clean_limits(body, cfg: Settings, current: StrategyInstanceRow | None = None
     orders = body.max_orders_per_day
     if orders is None:
         orders = current.max_orders_per_day if current else cfg.max_orders_per_day
-    if not 1 <= orders <= cfg.max_orders_per_day:
-        raise bad(f"max_orders_per_day must be between 1 and {cfg.max_orders_per_day}")
+    most = cfg.max_orders_per_day * (HOURLY_ORDER_FACTOR if timeframe == "1h" else 1)  # an hourly strategy decides 24 times a day
+    if not 1 <= orders <= most:
+        raise bad(f"orders per day must be between 1 and {most}")
     out["max_orders_per_day"] = int(orders)
     return out
 
@@ -384,6 +397,7 @@ def add_instance(connection_id: int, body: InstanceIn, request: Request, db: Ses
                  user: UserRow = Depends(current_user), cfg: Settings = Depends(get_cfg),
                  exchanges: dict = Depends(get_exchanges)):
     conn = own_connection(db, user, connection_id)
+    timeframe = clean_timeframe(body.timeframe, exchanges.get(conn.exchange))
     try:
         params = clean_params(body.strategy, body.params)
     except ValueError as e:
@@ -392,7 +406,7 @@ def add_instance(connection_id: int, body: InstanceIn, request: Request, db: Ses
         connection_id=conn.id, user_id=user.id, name=(body.name.strip() or STRATEGY_INFO[body.strategy]["label"])[:64],
         strategy=body.strategy, params=params, symbols=clean_symbols(body.symbols, exchanges.get(conn.exchange)),
         allocation_pct=check_allocation(db, conn.id, body.allocation_pct), baseline_at=utcnow(),
-        exits=exit_rules(body.exits), **clean_limits(body, cfg),
+        exits=exit_rules(body.exits), timeframe=timeframe, **clean_limits(body, cfg, timeframe=timeframe),
     )
     db.add(inst)
     db.flush()
@@ -423,7 +437,9 @@ def update_instance(instance_id: int, body: InstancePatch, request: Request, db:
     if body.allocation_pct is not None and body.allocation_pct != inst.allocation_pct:
         inst.allocation_pct = check_allocation(db, inst.connection_id, body.allocation_pct, exclude=inst.id)
         inst.baseline_at = utcnow()
-    for field, value in clean_limits(body, cfg, inst).items():
+    if body.timeframe is not None:
+        inst.timeframe = clean_timeframe(body.timeframe, exchanges.get(db.get(ExchangeConnectionRow, inst.connection_id).exchange))
+    for field, value in clean_limits(body, cfg, inst, inst.timeframe or "1d").items():
         setattr(inst, field, value)
     if body.exits is not None:
         inst.exits = exit_rules(body.exits)

@@ -37,6 +37,11 @@ class BarSource(ABC):
     @abstractmethod
     def get_daily_bars(self, symbols: list[str], start: date, end: date) -> dict[str, pd.DataFrame]: ...
 
+    def get_bars(self, symbols: list[str], start, end, timeframe: str = "1h") -> dict[str, pd.DataFrame]:
+        """Bars shorter than a day, indexed by the naive UTC time each bar starts.
+        Only sources for exchanges that list the timeframe need this."""
+        raise NotImplementedError(f"{type(self).__name__} has no {timeframe} bars")
+
     def latest_price(self, symbol: str) -> float | None:
         """Most recent traded price, where the source can give one."""
         return None

@@ -306,7 +306,18 @@ function StrategyForm({ connection, existing, catalogue, exchange, free, fail, o
   const id = existing ? `s${existing.id}` : "new";
   const shareN = Number(share) / 100;
 
-  const [years, setYears] = useState("5");
+  const [timeframe, setTimeframe] = useState<"1d" | "1h">(existing?.timeframe ?? "1d");
+  const hourly = timeframe === "1h";
+  const canHourly = (exchange?.timeframes ?? []).includes("1h");
+  const mostOrders = ceil.max_orders_per_day * (hourly ? catalogue.hourly_order_factor : 1);
+  const perBar = (text: string) => (hourly ? text.replace("(days)", "(hours)") : text);
+  const changeTimeframe = (v: "1d" | "1h") => {
+    setTimeframe(v); setTested(null);
+    setYears(v === "1h" ? "0.25" : "5");
+    // Until the user has chosen a number of their own, keep the order limit at the most allowed.
+    if (Number(maxOrders) === mostOrders) setMaxOrders(String(ceil.max_orders_per_day * (v === "1h" ? catalogue.hourly_order_factor : 1)));
+  };
+  const [years, setYears] = useState(existing?.timeframe === "1h" ? "0.25" : "5");
   const [tested, setTested] = useState<BacktestResult | null>(null);
   const test = useAction(fail, () => undefined);
   const runTest = () => test.run(async () => {
@@ -321,7 +332,7 @@ function StrategyForm({ connection, existing, catalogue, exchange, free, fail, o
   };
   const build = () => {
     const body = {
-      name, strategy,
+      name, strategy, timeframe,
       params: Object.fromEntries(Object.entries(spec.params).map(([k, r]) => [k, params[k] === undefined || params[k] === "" ? r.default : Number(params[k])])),
       symbols: symbols.split(/[\s,]+/).filter(Boolean), allocation_pct: shareN,
       ...Object.fromEntries(LIMITS.map(([k]) => [k, Number(limits[k]) / 100])), max_orders_per_day: Number(maxOrders),
@@ -342,12 +353,23 @@ function StrategyForm({ connection, existing, catalogue, exchange, free, fail, o
           {spec.how.map((text, n) => <span key={n} className="muted hint">{text}</span>)}
         </div>
       )}
+      {canHourly && (
+        <div className="field">
+          <label htmlFor={`${id}-tf`}>How often it trades</label>
+          <select id={`${id}-tf`} value={timeframe} onChange={(e) => changeTimeframe(e.target.value as "1d" | "1h")}>
+            <option value="1d">Once a day</option><option value="1h">Every hour</option>
+          </select>
+          <span className="muted hint">{hourly
+            ? "It decides a couple of minutes after each hour, on hourly prices. Every length below then counts hours, not days: an average of 200 means 200 hours, a little over 8 days. Trades are far more frequent, and so are the fees."
+            : "It decides once a day, shortly after midnight UTC, on daily prices."}</span>
+        </div>
+      )}
       <div className="grid2">
         <TextField id={`${id}-name`} label="Name" value={name} onChange={setName} hint={existing ? undefined : `Leave empty for "${spec.label}"`} />
         <TextField id={`${id}-share`} label="Share of the budget (%)" value={share} onChange={setShare}
           hint={Number.isFinite(shareN) ? `${num(connection.budget * shareN)} ${connection.currency} of ${num(connection.budget)}. Up to ${asPct(free)}% is available.` : undefined} />
         {Object.entries(spec.params).map(([k, r]) => (
-          <TextField key={k} id={`${id}-p-${k}`} label={r.label} value={params[k] ?? String(r.default)} onChange={(v) => setParams({ ...params, [k]: v })}
+          <TextField key={k} id={`${id}-p-${k}`} label={perBar(r.label)} value={params[k] ?? String(r.default)} onChange={(v) => setParams({ ...params, [k]: v })}
             hint={`${r.help} Allowed: ${r.min} to ${r.max}.`} />
         ))}
       </div>
@@ -367,7 +389,7 @@ function StrategyForm({ connection, existing, catalogue, exchange, free, fail, o
           {LIMITS.map(([k, label]) => (
             <TextField key={k} id={`${id}-${k}`} label={label} value={limits[k]} onChange={(v) => setLimits({ ...limits, [k]: v })} hint={`At most ${asPct(ceil[k])}`} />
           ))}
-          <TextField id={`${id}-orders`} label="Orders per day" value={maxOrders} onChange={setMaxOrders} hint={`At most ${ceil.max_orders_per_day}`} />
+          <TextField id={`${id}-orders`} label="Orders per day" value={maxOrders} onChange={setMaxOrders} hint={`At most ${mostOrders}`} />
         </div>
       </details>
       <div className="backtest">
@@ -375,10 +397,12 @@ function StrategyForm({ connection, existing, catalogue, exchange, free, fail, o
           <button type="button" onClick={runTest} disabled={test.busy}>{test.busy ? "Testing…" : "Test on past prices"}</button>
           <label className="muted">over the last{" "}
             <select value={years} onChange={(e) => setYears(e.target.value)}>
-              <option value="1">year</option><option value="3">3 years</option><option value="5">5 years</option><option value="10">10 years</option>
+              {hourly
+                ? <><option value="0.0834">month</option><option value="0.25">3 months</option><option value="0.5">6 months</option><option value="1">year</option></>
+                : <><option value="1">year</option><option value="3">3 years</option><option value="5">5 years</option><option value="10">10 years</option></>}
             </select>
           </label>
-          <span className="muted hint">Runs these exact settings on real past prices. Nothing is saved or traded.</span>
+          <span className="muted hint">Runs these exact settings on real past prices. Nothing is saved or traded.{hourly ? " The first hourly test of a set of symbols can take up to a minute while prices download; repeats are quick." : ""}</span>
         </div>
         {test.error && <div className="notice">{test.error}</div>}
         {tested && <BacktestReport r={tested} />}
@@ -420,8 +444,8 @@ function BacktestReport({ r }: { r: BacktestResult }) {
       </table></div>
       <LineChart series={series} showLegend />
       <p className="muted hint">
-        {r.trades} trades over {r.days} trading days{r.exit_sales ? `, ${r.exit_sales} of them sales by the profit, loss or time rules` : ""}.
-        {" "}Its value changed on {pct(r.days_invested_pct)} of days; the rest of the time it was entirely in cash.
+        {r.trades} trades over {r.days} {r.timeframe === "1h" ? "hours" : "trading days"}{r.exit_sales ? `, ${r.exit_sales} of them sales by the profit, loss or time rules` : ""}.
+        {" "}Its value changed on {pct(r.days_invested_pct)} of {r.timeframe === "1h" ? "hours" : "days"}; the rest of the time it was entirely in cash.
         {" "}Costs assumed: {num(r.fee_bps / 100, 2)}% fee and {num(r.slippage_bps / 100, 2)}% worse price on every trade.
         {r.refused ? ` ${r.refused} orders were refused by the risk limits.` : ""}
       </p>
@@ -443,8 +467,12 @@ function Explanation({ i, connection, spec, decision }: { i: Instance; connectio
       {spec.how.map((text, n) => <p key={n}>{text}</p>)}
       <h3>Its settings</h3>
       <dl>
+        {i.timeframe === "1h" && (
+          <div><dt>How often it trades: every hour</dt>
+            <dd>It decides a couple of minutes after each hour, on hourly prices, instead of once a day. Every length in its settings counts hours, so where the texts here say days, read hours.</dd></div>
+        )}
         {Object.entries(spec.params).map(([k, r]) => (
-          <div key={k}><dt>{r.label}: {i.params[k] ?? r.default}</dt><dd>{r.help}</dd></div>
+          <div key={k}><dt>{i.timeframe === "1h" ? r.label.replace("(days)", "(hours)") : r.label}: {i.params[k] ?? r.default}</dt><dd>{r.help}</dd></div>
         ))}
         <div><dt>Share of the budget: {pct(i.allocation_pct)}</dt>
           <dd>How much of this connection's budget ({num(connection.budget)} {connection.currency}) the strategy may use: {num(connection.budget * i.allocation_pct)} {connection.currency}. It never touches the rest. Lower it to keep money out of trading or to make room for another strategy; the strategy sells down to fit at its next rebalance.</dd></div>
@@ -537,7 +565,7 @@ export function Strategies({ connection, fail, picker }: { connection: Connectio
             <h2 style={{ margin: 0, marginRight: "auto" }}>{i.name}</h2>
             <Badge state={instanceState(i)} />
           </div>
-          <p>{label(i.strategy)}{Object.keys(i.params).length ? ` (${Object.entries(i.params).map(([k, v]) => `${catalogue.strategies.find((s) => s.id === i.strategy)?.params[k]?.label ?? k}: ${v}`).join(", ")})` : ""} · {pct(i.allocation_pct)} of the budget ({num(connection.budget * i.allocation_pct)} {connection.currency}) · {i.symbols.join(", ")}</p>
+          <p>{label(i.strategy)}{(Object.keys(i.params).length ? ` (${Object.entries(i.params).map(([k, v]) => `${catalogue.strategies.find((s) => s.id === i.strategy)?.params[k]?.label ?? k}: ${v}`).join(", ")})` : "").replace(/\(days\)/g, i.timeframe === "1h" ? "(hours)" : "(days)")}{i.timeframe === "1h" ? " · every hour" : ""} · {pct(i.allocation_pct)} of the budget ({num(connection.budget * i.allocation_pct)} {connection.currency}) · {i.symbols.join(", ")}</p>
           {i.paused && i.pause_reason && <div className="notice">Paused: {i.pause_reason}</div>}
           {editing !== i.id && <Explanation i={i} connection={connection} spec={catalogue.strategies.find((s) => s.id === i.strategy)} decision={decisions[i.id]} />}
           {editing === i.id

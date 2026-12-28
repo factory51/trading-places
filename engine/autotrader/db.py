@@ -190,6 +190,7 @@ class StrategyInstanceRow(Base):
     max_drawdown_pct: Mapped[float] = mapped_column(Float)
     max_orders_per_day: Mapped[int] = mapped_column(Integer)
     # Profit target, stop-loss, longest holding, wait before rebuying (see strategies/exits.py).
+    timeframe: Mapped[str | None] = mapped_column(String(4), nullable=True)  # "1d" (default) or "1h"
     exits: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     exit_state: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # symbol -> when and why a rule sold it
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -225,10 +226,11 @@ class InstanceRunRow(Base):
     """One rebalance attempt per instance per bar."""
 
     __tablename__ = "instance_runs"
-    __table_args__ = (UniqueConstraint("instance_id", "bar_date"),)
+    __table_args__ = (UniqueConstraint("instance_id", "bar_date", "slot", name="uq_instance_runs_bar"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     instance_id: Mapped[int] = mapped_column(Integer)
     bar_date: Mapped[date] = mapped_column(Date)
+    slot: Mapped[int] = mapped_column(Integer, default=0)  # 0 = the day's one run; hour + 1 for hourly strategies
     status: Mapped[str] = mapped_column(String(16))  # started | done | error
     detail: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

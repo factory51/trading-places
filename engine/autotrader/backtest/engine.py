@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import timedelta
 
 import numpy as np
 import pandas as pd
@@ -39,6 +38,11 @@ class BacktestResult:
             "benchmark": curve(self.benchmark),
             "trades": self.trades[-200:],
         }
+
+
+def stamp(ts) -> str:
+    """A bar's time as text: the date alone for daily bars."""
+    return ts.strftime("%Y-%m-%d") if ts == ts.normalize() else ts.strftime("%Y-%m-%dT%H:%M")
 
 
 def compute_metrics(equity: pd.Series) -> dict:
@@ -116,7 +120,7 @@ def run_backtest(
             if order.status == "filled":
                 trades.append(
                     {
-                        "date": day.strftime("%Y-%m-%d"),
+                        "date": stamp(day),
                         "symbol": order.symbol,
                         "side": order.side,
                         "qty": round(order.filled_qty, 6),
@@ -149,7 +153,7 @@ def run_backtest(
             priced = {s: float(p) for s, p in close_prices.items()}
             # Decided after this close, acted on at the next open: the same one-day lag the runner has.
             weights, _, exit_state, hit = apply_exits(exits, weights, {}, positions, priced, opened,
-                                                      day.date() + timedelta(days=1), exit_state)
+                                                      dates[i + 1].date(), exit_state)
             exit_count += len(hit)
         if limits:
             weights = cap_weights(weights, limits.max_position_pct, limits.max_gross_exposure_pct)

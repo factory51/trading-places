@@ -30,7 +30,7 @@ export const when = (s: string) =>
 
 export type User = { id: number; email: string; role: "admin" | "user"; status: string; created_at: string; onboarded?: boolean };
 export type Exchange = {
-  id: string; name: string; currency: string; asset_class: string; paper: boolean; default_symbols: string[]; symbol_hint: string; always_open: boolean;
+  id: string; name: string; currency: string; asset_class: string; paper: boolean; default_symbols: string[]; symbol_hint: string; always_open: boolean; timeframes: string[];
   fields: { name: string; label: string; secret: boolean }[]; setup_steps: string[];
 };
 export type Connection = {
@@ -41,7 +41,7 @@ export type Instance = {
   id: number; connection_id: number; name: string; strategy: string; params: Record<string, number>; symbols: string[];
   allocation_pct: number; enabled: boolean; wind_down: boolean; paused: boolean; pause_reason: string;
   max_position_pct: number; max_gross_exposure_pct: number; max_daily_loss_pct: number; max_drawdown_pct: number;
-  max_orders_per_day: number; exits: Record<string, number>;
+  max_orders_per_day: number; exits: Record<string, number>; timeframe: "1d" | "1h";
 };
 export type ExitSetting = { label: string; type: "pct" | "int"; min: number; max: number; help: string };
 export type Holding = { symbol: string; qty: number; avg_price: number; price: number | null; market_value: number; unrealised: number };
@@ -63,11 +63,11 @@ export type OrderRow = { id: number; created_at: string; strategy: string; symbo
 export type ParamRule = { label: string; type: "int" | "float"; default: number; min: number; max: number; help: string };
 export type Catalogue = {
   strategies: { id: string; label: string; description: string; how: string[]; notes: string[]; params: Record<string, ParamRule> }[];
-  limit_ceilings: Record<string, number>; exit_settings: Record<string, ExitSetting>;
+  limit_ceilings: Record<string, number>; exit_settings: Record<string, ExitSetting>; hourly_order_factor: number;
 };
 export type BacktestSide = { total_return: number | null; cagr: number | null; max_drawdown: number | null; end_value: number };
 export type BacktestResult = {
-  from: string; to: string; days: number; start_cash: number; currency: string; strategy: BacktestSide; hold: BacktestSide;
+  from: string; to: string; days: number; timeframe: "1d" | "1h"; start_cash: number; currency: string; strategy: BacktestSide; hold: BacktestSide;
   trades: number; exit_sales: number; refused: number; days_invested_pct: number; fee_bps: number; slippage_bps: number;
   points: [string, number, number][]; last_trades: { date: string; symbol: string; side: string; qty: number; price: number }[];
 };

@@ -2,7 +2,9 @@
 a baseline to beat; none of them is a recommendation."""
 from __future__ import annotations
 
-from .base import Context, Strategy
+import numpy as np
+
+from .base import Context, Strategy, px
 
 
 class BuyAndHold(Strategy):
@@ -32,8 +34,8 @@ class MATrend(Strategy):
         n = len(ctx.history)
         out = {}
         for s, df in ctx.history.items():
-            close = df["close"].iloc[-self.window :]
-            above = len(close) >= self.window and close.iloc[-1] > close.mean()
+            close = df["close"].to_numpy()[-self.window :]  # plain arrays: this runs once per bar per symbol in a backtest
+            above = len(close) >= self.window and close[-1] > close.mean()
             out[s] = 1.0 / n if above else 0.0
         return out
 
@@ -44,9 +46,9 @@ class MATrend(Strategy):
             last, mean = float(close.iloc[-1]), float(close.mean())
             gap = (last / mean - 1) * 100
             if last > mean:
-                out[s] = f"Last close {last:,.2f} is {gap:.1f}% above its {self.window}-day average of {mean:,.2f}, so it is held."
+                out[s] = f"Last close {px(last)} is {gap:.1f}% above its {self.window}-{self.unit} average of {px(mean)}, so it is held."
             else:
-                out[s] = f"Last close {last:,.2f} is {abs(gap):.1f}% below its {self.window}-day average of {mean:,.2f}, so it is not held."
+                out[s] = f"Last close {px(last)} is {abs(gap):.1f}% below its {self.window}-{self.unit} average of {px(mean)}, so it is not held."
         return out
 
 
@@ -65,12 +67,12 @@ class MeanReversion(Strategy):
         n = len(ctx.history)
         out = {}
         for s, df in ctx.history.items():
-            close = df["close"].iloc[-self.window :]
-            std = close.std()
+            close = df["close"].to_numpy()[-self.window :]
+            std = close.std(ddof=1) if len(close) > 1 else 0.0
             if len(close) < self.window or not std > 0:
                 out[s] = 0.0
                 continue
-            z = (close.iloc[-1] - close.mean()) / std
+            z = (close[-1] - close.mean()) / std
             held = s in ctx.positions and ctx.positions[s].qty > 0
             want = z < 0 if held else z < -self.entry_z
             out[s] = 1.0 / n if want else 0.0
@@ -86,7 +88,7 @@ class MeanReversion(Strategy):
                 continue
             last, mean = float(close.iloc[-1]), float(close.mean())
             z = (last - mean) / float(std)
-            where = f"Last close {last:,.2f} is {abs(z):.1f} standard deviations {'below' if z < 0 else 'above'} its {self.window}-day average of {mean:,.2f}"
+            where = f"Last close {px(last)} is {abs(z):.1f} standard deviations {'below' if z < 0 else 'above'} its {self.window}-{self.unit} average of {px(mean)}"
             held = s in ctx.positions and ctx.positions[s].qty > 0
             if held:
                 out[s] = f"{where}. Already held: " + ("kept until the price is back at the average." if z < 0 else "back at the average, so it is sold.")
@@ -100,12 +102,18 @@ class MeanReversion(Strategy):
 def rsi(close, length: int) -> float:
     """Wilder's relative strength index of the latest close: 0 after nothing
     but falls, 100 after nothing but rises."""
-    change = close.diff().dropna()
-    gain = change.clip(lower=0).ewm(alpha=1 / length, adjust=False).mean().iloc[-1]
-    loss = (-change.clip(upper=0)).ewm(alpha=1 / length, adjust=False).mean().iloc[-1]
+    values = np.asarray(close, dtype=float)[-(20 * length + 1):]  # older bars no longer weigh anything
+    change = np.diff(values)
+    if change.size == 0:
+        return 50.0
+    keep = 1 - 1 / length
+    weights = keep ** np.arange(change.size - 1, -1, -1) / length
+    weights[0] = keep ** (change.size - 1)  # the first change seeds the average
+    gain = float(np.dot(weights, np.clip(change, 0, None)))
+    loss = float(np.dot(weights, np.clip(-change, 0, None)))
     if loss == 0:
         return 100.0 if gain > 0 else 50.0
-    return float(100 - 100 / (1 + gain / loss))
+    return 100 - 100 / (1 + gain / loss)
 
 
 class RSIPullback(Strategy):
@@ -120,13 +128,13 @@ class RSIPullback(Strategy):
         self.lookback = max(trend_window, exit_window, rsi_length + 1)
 
     def _read(self, ctx: Context, symbol: str):
-        close = ctx.history[symbol]["close"]
+        close = ctx.history[symbol]["close"].to_numpy()
         if len(close) < self.lookback:
             return None
-        last = float(close.iloc[-1])
+        last = float(close[-1])
         held = symbol in ctx.positions and ctx.positions[symbol].qty > 0
-        return (last, float(close.iloc[-self.trend_window:].mean()), float(close.iloc[-self.exit_window:].mean()),
-                rsi(close.iloc[-max(self.lookback, 20 * self.rsi_length):], self.rsi_length), held)
+        return (last, float(close[-self.trend_window:].mean()), float(close[-self.exit_window:].mean()),
+                rsi(close, self.rsi_length), held)
 
     def target_weights(self, ctx: Context) -> dict[str, float]:
         n = len(ctx.history)
@@ -150,16 +158,16 @@ class RSIPullback(Strategy):
                 continue
             last, trend, short, strength, held = read
             if held:
-                out[s] = (f"Already held. Last close {last:,.2f} is above its {self.exit_window}-day average of {short:,.2f}: the bounce has come, so it is sold."
+                out[s] = (f"Already held. Last close {px(last)} is above its {self.exit_window}-{self.unit} average of {px(short)}: the bounce has come, so it is sold."
                           if last > short else
-                          f"Already held. Last close {last:,.2f} is still at or below its {self.exit_window}-day average of {short:,.2f}, so it is kept until it closes above it.")
+                          f"Already held. Last close {px(last)} is still at or below its {self.exit_window}-{self.unit} average of {px(short)}, so it is kept until it closes above it.")
             elif last <= trend:
-                out[s] = f"Last close {last:,.2f} is below its {self.trend_window}-day average of {trend:,.2f}: not in an uptrend, so dips are not bought."
+                out[s] = f"Last close {px(last)} is below its {self.trend_window}-{self.unit} average of {px(trend)}: not in an uptrend, so dips are not bought."
             elif strength < self.entry_rsi:
-                out[s] = (f"In an uptrend (close {last:,.2f} above its {self.trend_window}-day average of {trend:,.2f}) and the "
-                          f"{self.rsi_length}-day RSI is {strength:.0f}, under {self.entry_rsi:g}: a sharp dip, so it is bought.")
+                out[s] = (f"In an uptrend (close {px(last)} above its {self.trend_window}-{self.unit} average of {px(trend)}) and the "
+                          f"{self.rsi_length}-{self.unit} RSI is {strength:.0f}, under {self.entry_rsi:g}: a sharp dip, so it is bought.")
             else:
-                out[s] = (f"In an uptrend, but the {self.rsi_length}-day RSI is {strength:.0f}. It is bought only on a sharp dip, "
+                out[s] = (f"In an uptrend, but the {self.rsi_length}-{self.unit} RSI is {strength:.0f}. It is bought only on a sharp dip, "
                           f"when that drops under {self.entry_rsi:g}, so it is not held.")
         return out
 
@@ -293,7 +301,9 @@ def clean_params(name: str, params: dict | None) -> dict:
     return out
 
 
-def make_strategy(name: str, **params) -> Strategy:
+def make_strategy(name: str, timeframe: str = "1d", **params) -> Strategy:
     if name not in STRATEGIES:
         raise ValueError(f"unknown strategy {name!r}; choose from {sorted(STRATEGIES)}")
-    return STRATEGIES[name](**params)
+    strategy = STRATEGIES[name](**params)
+    strategy.unit = "hour" if timeframe == "1h" else "day"  # the same rules, counted in hourly bars
+    return strategy

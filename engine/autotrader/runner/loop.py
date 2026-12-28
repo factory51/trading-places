@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 
 import httpx
@@ -33,6 +33,27 @@ OPEN_STATUSES = ("new", "accepted", "pending_new", "partially_filled")
 SNAPSHOT_EVERY = timedelta(minutes=5)
 CALL_SUMMARY_EVERY = timedelta(minutes=15)
 MAX_BAR_AGE_DAYS = 5
+
+
+@dataclass(frozen=True)
+class Bar:
+    """The bar a rebalance belongs to: a day, or one hour of a day."""
+
+    date: date
+    slot: int  # 0 for the day's single run, hour + 1 for an hourly one
+    cutoff: pd.Timestamp  # bars starting at or after this are not complete yet
+    timeframe: str
+
+    @property
+    def key(self) -> str:  # goes into order ids, so the same bar can never be traded twice
+        return f"{self.date:%Y%m%d}" + (f"h{self.slot - 1:02d}" if self.slot else "")
+
+    @property
+    def label(self) -> str:
+        return f"{self.date} {self.slot - 1:02d}:00 UTC" if self.slot else str(self.date)
+
+    def stamp(self, ts) -> str:
+        return f"{ts:%Y-%m-%d %H:%M}" if self.slot else str(ts.date())
 # Failures that mean "no network right now" rather than "something is wrong".
 NETWORK_ERRORS = (requests.ConnectionError, requests.Timeout, httpx.TransportError, ConnectionError, TimeoutError)
 IDLE = ("closed", "killed")
@@ -224,16 +245,26 @@ class Runner:
         if conn.paused:
             return "paused"
         is_open, bar_date = spec.schedule.check(now, broker)
-        if bar_date is None:
-            return "waiting" if is_open else "closed"
+        hour = spec.schedule.hour_bar(now) if "1h" in spec.timeframes else None
 
         for inst in instances:
             if not inst.enabled or inst.paused:
                 continue
-            if db.scalar(select(InstanceRunRow.id).where(InstanceRunRow.instance_id == inst.id, InstanceRunRow.bar_date == bar_date)):
+            if inst.timeframe == "1h" and "1h" in spec.timeframes:
+                if hour is None:
+                    continue
+                bar = Bar(hour.date(), hour.hour + 1, pd.Timestamp(hour.replace(tzinfo=None)), "1h")
+            elif bar_date is None:
                 continue
-            self._rebalance(db, conn, inst, spec, broker, bars, bar_date)
+            else:
+                bar = Bar(bar_date, 0, pd.Timestamp(bar_date), "1d")
+            if db.scalar(select(InstanceRunRow.id).where(InstanceRunRow.instance_id == inst.id,
+                                                         InstanceRunRow.bar_date == bar.date, InstanceRunRow.slot == bar.slot)):
+                continue
+            self._rebalance(db, conn, inst, spec, broker, bars, bar)
             self._last_snapshot.pop(conn.id, None)  # record the new holdings on the next pass
+        if bar_date is None and hour is None:
+            return "waiting" if is_open else "closed"
         return "open"
 
     def _client(self, conn: ExchangeConnectionRow, spec: ExchangeSpec) -> tuple[Broker, BarSource]:
@@ -329,17 +360,19 @@ class Runner:
         return day_start, peak
 
     # ------------------------------------------------------------- rebalance
-    def _rebalance(self, db, conn, inst, spec, broker, bars, bar_date: date) -> None:
-        db.add(InstanceRunRow(instance_id=inst.id, bar_date=bar_date, status="started"))
+    def _rebalance(self, db, conn, inst, spec, broker, bars, bar: Bar) -> None:
+        bar_date = bar.date
+        db.add(InstanceRunRow(instance_id=inst.id, bar_date=bar_date, slot=bar.slot, status="started"))
         try:
             db.commit()
         except IntegrityError:
             db.rollback()
             return  # another process got there first
-        run = db.scalar(select(InstanceRunRow).where(InstanceRunRow.instance_id == inst.id, InstanceRunRow.bar_date == bar_date))
+        run = db.scalar(select(InstanceRunRow).where(InstanceRunRow.instance_id == inst.id, InstanceRunRow.bar_date == bar_date,
+                                                     InstanceRunRow.slot == bar.slot))
         placed: list[str] = []
         try:
-            detail = self._do_rebalance(db, conn, inst, spec, broker, bars, bar_date, placed)
+            detail = self._do_rebalance(db, conn, inst, spec, broker, bars, bar, placed)
             run.status, run.detail = "done", detail
         except NETWORK_ERRORS:
             if not placed:  # nothing was sent: forget the attempt so the next pass retries it
@@ -356,12 +389,13 @@ class Runner:
             run.status, run.detail = "error", f"{type(e).__name__}: {e}"
             db.commit()  # before logging: the log entry is written on its own connection
             self._log(conn.id, "system", "rebalance_failed", instance=inst, notify=True,
-                      detail={"bar_date": str(bar_date), "error": run.detail, "retry": "not until the next bar"})
+                      detail={"bar_date": str(bar_date), "bar": bar.label, "error": run.detail, "retry": "not until the next bar"})
         db.commit()
 
-    def _do_rebalance(self, db, conn, inst, spec, broker, bars, bar_date: date, placed: list[str]) -> str:
-        strategy = make_strategy(inst.strategy, **inst.params)
-        history = self._history(bars, list(inst.symbols), strategy.lookback, bar_date)
+    def _do_rebalance(self, db, conn, inst, spec, broker, bars, bar: Bar, placed: list[str]) -> str:
+        bar_date = bar.date
+        strategy = make_strategy(inst.strategy, bar.timeframe, **inst.params)
+        history = self._history(bars, list(inst.symbols), strategy.lookback, bar)
         prices = {s: float(df["close"].iloc[-1]) for s, df in history.items()}
 
         account = broker.get_account()
@@ -400,7 +434,8 @@ class Runner:
         rejected += short
 
         self._log(conn.id, "decision", "rebalance", instance=inst, subject=inst.name, detail={
-            "bar_date": str(bar_date), "last_bar": str(max(df.index[-1] for df in history.values()).date()),
+            "bar_date": str(bar_date), "bar": bar.label, "timeframe": bar.timeframe,
+            "last_bar": bar.stamp(max(df.index[-1] for df in history.values())),
             "strategy": inst.strategy, "params": inst.params, "winding_down": inst.wind_down,
             "slice_equity": round(equity, 2), "slice_cash": round(sl.cash, 2),
             "prices": {s: round(p, 4) for s, p in prices.items()},
@@ -413,7 +448,7 @@ class Runner:
             inst.exit_state = state
 
         def with_id(it: OrderIntent) -> OrderIntent:
-            return replace(it, client_order_id=f"at-{bar_date:%Y%m%d}-i{inst.id}-{it.symbol.replace('/', '')}-{it.side}")
+            return replace(it, client_order_id=f"at-{bar.key}-i{inst.id}-{it.symbol.replace('/', '')}-{it.side}")
 
         sells = [with_id(it) for it in approved if it.side == SELL]
         buys = [with_id(it) for it in approved if it.side != SELL]
@@ -456,11 +491,15 @@ class Runner:
                 account_left -= cost
         return kept, refused
 
-    def _history(self, bars: BarSource, symbols: list[str], lookback: int, bar_date: date) -> dict[str, pd.DataFrame]:
-        """Completed daily bars only: the bar for `bar_date` itself is dropped."""
-        start = bar_date - timedelta(days=int(lookback * 1.6) + 15)
-        fetched = bars.get_daily_bars(sorted(symbols), start, bar_date)
-        cutoff = pd.Timestamp(bar_date)
+    def _history(self, bars: BarSource, symbols: list[str], lookback: int, bar: Bar) -> dict[str, pd.DataFrame]:
+        """Completed bars only: the bar that is still forming is dropped."""
+        cutoff = bar.cutoff
+        if bar.timeframe == "1h":
+            start = cutoff.to_pydatetime() - timedelta(hours=int(lookback * 1.5) + 72)
+            fetched = bars.get_bars(sorted(symbols), start, cutoff.to_pydatetime(), "1h")
+        else:
+            start = bar.date - timedelta(days=int(lookback * 1.6) + 15)
+            fetched = bars.get_daily_bars(sorted(symbols), start, bar.date)
         history = {}
         for symbol in symbols:
             df = fetched[symbol]

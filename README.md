@@ -73,6 +73,12 @@ Order ids are derived from date, strategy instance, symbol and side, so a restar
 
 On the **Strategies** page each strategy has a "How it works, and why it holds what it holds" section. It gives the rule in plain words, what each setting does and why it starts at the value it does, and the latest decision symbol by symbol (for example "Last close 510.94 is 8.7% above its 50-day average of 469.89, so it is held"). The same reasons are stored with every decision in the activity log. The settings, the share of the budget, the symbols and the risk limits are all changed with **Edit**.
 
+## Trading every hour
+
+On an exchange that never closes (Alpaca crypto), a strategy can be set to trade **every hour** instead of once a day: choose it under "How often it trades" when adding or editing the strategy. It then decides a couple of minutes after each hour on hourly prices, and every length in its settings counts hours instead of days. An hourly strategy may place up to 24 times the daily order limit. Stock exchanges stay once a day.
+
+Test it on past prices first. With a 0.25% fee on every trade, the bundled strategies lost heavily when run hourly on a year of real crypto prices, where the same rules run daily did not.
+
 ## Testing a strategy on past prices
 
 The form for adding or editing a strategy has a **Test on past prices** button. It runs the settings in the form, including the profit, loss and time rules, on up to ten years of the exchange's real daily prices, and shows the result beside simply holding the same symbols: end value, yearly growth, worst fall, a chart, and how many trades it took. Any signed-in user can use it on their own connections; nothing is saved or traded, and each run is noted in the activity log. Past prices are not a forecast.

@@ -71,7 +71,7 @@ ALPACA_CRYPTO_PAPER = register(ExchangeSpec(
     symbol_pattern=r"[A-Z0-9]{2,10}/USD",
     symbol_hint="Pairs priced in US dollars, for example BTC/USD, ETH/USD",
     min_order_value=2.0,
-    fee_tolerance=0.01,
+    fee_tolerance=0.01, timeframes=("1d", "1h"),
     setup_steps=(
         "This is the crypto side of an Alpaca paper account. It trades around the clock, once a day just after midnight UTC.",
         "It uses the same paper API key and secret as Alpaca stocks: if you already connected that, enter the same pair again here.",

@@ -8,6 +8,11 @@ import pandas as pd
 from ..core.models import Position
 
 
+def px(value: float) -> str:
+    """A price as text: two decimals, or four significant figures for prices under 1."""
+    return f"{value:,.2f}" if abs(value) >= 1 else f"{value:.4g}"
+
+
 @dataclass(frozen=True)
 class Context:
     """What a strategy may look at: completed daily bars up to and including
@@ -21,6 +26,8 @@ class Strategy(ABC):
     name: str = "base"
     #: number of completed bars needed before the strategy has an opinion
     lookback: int = 1
+    #: what one bar is, for the explanations: "day", or "hour" when traded hourly
+    unit: str = "day"
 
     def explain(self, ctx: Context) -> dict[str, str]:
         """One plain sentence per symbol saying why it is, or is not, wanted

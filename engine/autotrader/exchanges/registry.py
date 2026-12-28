@@ -46,13 +46,15 @@ class ExchangeSpec:
     #: largest part of a holding the exchange may take as its fee (crypto fees
     #: come out of the coins bought); a bigger gap is a real mismatch
     fee_tolerance: float = 0.0
+    #: how often a strategy may trade here: "1d" once a day, "1h" every hour
+    timeframes: tuple[str, ...] = ("1d",)
 
     def public(self) -> dict:
         return {
             "id": self.id, "name": self.name, "currency": self.currency, "asset_class": self.asset_class,
             "paper": self.paper, "benchmark": self.benchmark, "default_symbols": list(self.default_symbols),
             "fields": [{"name": f.name, "label": f.label, "secret": f.secret} for f in self.credential_fields],
-            "setup_steps": list(self.setup_steps), "symbol_hint": self.symbol_hint,
+            "setup_steps": list(self.setup_steps), "symbol_hint": self.symbol_hint, "timeframes": list(self.timeframes),
             "always_open": type(self.schedule).__name__ == "AlwaysOpenSchedule",
         }
 

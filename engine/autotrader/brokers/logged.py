@@ -99,5 +99,11 @@ class LoggedBars(BarSource):
             {"symbols": list(symbols), "start": str(start), "end": str(end)},
             lambda bars: {"bars": sum(len(df) for df in bars.values())})
 
+    def get_bars(self, symbols, start, end, timeframe="1h"):
+        return self.rec.call(
+            "get_bars", lambda: self.inner.get_bars(symbols, start, end, timeframe),
+            {"symbols": list(symbols), "start": str(start), "end": str(end), "timeframe": timeframe},
+            lambda bars: {"bars": sum(len(df) for df in bars.values())})
+
     def latest_price(self, symbol):
         return self.rec.call("latest_price", lambda: self.inner.latest_price(symbol))
